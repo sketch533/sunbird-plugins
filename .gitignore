@@ -1,0 +1,35 @@
+# Compiled binaries and debug symbols
+*.dll
+*.so
+*.dylib
+*.exe
+*.pdb
+*.lib
+*.obj
+*.o
+*.zip
+*.log
+.logs/
+
+# Release staging, references, and local snapshots
+dist/
+refs/
+third-party/
+volume-booster-linux/
+UPDATE_LOG.md
+*.orig.js
+modern-indicators/AGENT_HANDOFF.md
+
+# Generated JS bundles (built from *.template.js)
+direct-file-download/direct-file-download.js
+drag-favorite-gifs/drag-favorite-gifs.js
+expression-manager/expression-manager.js
+image-zoom/image-zoom.js
+member-count-bar/member-count-bar.js
+mention-avatars/mention-avatars.js
+modern-indicators/modern-indicators.js
+open-in-app/open-in-app.js
+scoped-font/scoped-font.js
+volume-booster/volume-booster.js
+who-reacted/who-reacted.js
+whos-watching/whos-watching.js
