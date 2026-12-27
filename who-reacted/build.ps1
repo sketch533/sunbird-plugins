@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $projDir   = $PSScriptRoot
+$commonDir = [IO.Path]::GetFullPath((Join-Path $projDir "..\common"))
 $sbData    = "$env:LOCALAPPDATA\DiscordPhoenix\sunbird"
 $nativeDir = Join-Path $sbData "native"
 $pluginDir = Join-Path $sbData "plugins"
@@ -46,7 +47,7 @@ Remove-Item $dllPath -Force -ErrorAction SilentlyContinue
 
 Write-Host "Compiling who_reacted.dll..." -ForegroundColor Cyan
 $ErrorActionPreference = "Continue"
-$ccOut = & $zig cc -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -o $dllPath $cPath 2>&1
+$ccOut = & $zig cc -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -I $commonDir -o $dllPath $cPath 2>&1
 $ccCode = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 

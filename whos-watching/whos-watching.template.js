@@ -1,5 +1,5 @@
 // @description Vencord WhosWatching port: spectators panel under screenshare, hover tooltip with avatars, optional join/leave alerts and /watching
-// @version 2.0.2
+// @version 3.0.0
 // @author Shamil (port of Fres & thororen's WhosWatching)
 // @platform windows-x86_64
 // @permissions gateway discord native

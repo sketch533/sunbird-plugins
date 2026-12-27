@@ -9,26 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
+#include "../common/sb_scan.h"
+#include "wr_scan.h"
 
 typedef struct __attribute__((aligned(16))) { uint8_t b[256]; } RawDiv;
 typedef struct __attribute__((aligned(8)))  { uint8_t b[32];  } RawAnyElement;
@@ -59,10 +41,6 @@ typedef void* (*CountRenderFn)(RawAnyElement* sret, const uint8_t* self);
 #define MAX_EMOJI_KEY         96
 #define MAX_URL_LEN           160
 #define MIN_SNOWFLAKE         (1ULL << 40)
-
-#define NORMAL_PILL_RVA       0x03846890ULL
-#define BURST_PILL_RVA        0x038432A0ULL
-#define NORMAL_COUNT_RVA      0x038240F0ULL
 
 static inline uint64_t gpui_px(float px) {
     uint32_t bits = 0;
@@ -116,6 +94,8 @@ typedef struct {
 
 static SunbirdApi g_api;
 static GpuiSyms g_gpui;
+static WrScan g_scan;
+static char g_cache_tag[24] = "none";
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static volatile LONG g_live = 0;
 
@@ -330,30 +310,6 @@ static bool load_locators(void) {
 
 
 
-    uintptr_t np_fn = mod + (uintptr_t)NORMAL_PILL_RVA;
-    static const uint8_t np_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xA8
-    };
-    if (IN_IMG(np_fn + sizeof(np_sig)) && memcmp((const void*)np_fn, np_sig, sizeof(np_sig)) == 0) {
-        g_gpui.normal_pill_func = np_fn;
-    }
-
-    uintptr_t bp_fn = mod + (uintptr_t)BURST_PILL_RVA;
-    static const uint8_t bp_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x68
-    };
-    if (IN_IMG(bp_fn + sizeof(bp_sig)) && memcmp((const void*)bp_fn, bp_sig, sizeof(bp_sig)) == 0) {
-        g_gpui.burst_pill_func = bp_fn;
-    }
-
-    uintptr_t nc_fn = mod + (uintptr_t)NORMAL_COUNT_RVA;
-    static const uint8_t nc_sig[16] = {
-        0x55,0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xEC,0xC0,0x00,0x00,0x00,0x48,0x8D,0xAC
-    };
-    if (IN_IMG(nc_fn + sizeof(nc_sig)) && memcmp((const void*)nc_fn, nc_sig, sizeof(nc_sig)) == 0) {
-        g_gpui.normal_count_func = nc_fn;
-    }
-
     free(buf);
     return ok && IN_IMG((uintptr_t)g_gpui.div_new) && IN_IMG((uintptr_t)g_gpui.div_into_any) &&
            IN_IMG(g_gpui.img_new_addr) && IN_IMG((uintptr_t)g_gpui.img_into_any) &&
@@ -455,14 +411,14 @@ static bool read_shared_string(const uint8_t* ss, const char** out_ptr, size_t* 
 static void extract_reaction_from_pill(const void* self) {
     if (!self) return;
     const uint8_t* p = (const uint8_t*)self;
-    if (p[0x248] != 0x05) return;
+    if (p[g_scan.pill_eid_off] != 0x05) return;
     uint64_t hash_key = 0;
-    memcpy(&hash_key, p + 0x250, sizeof(hash_key));
+    memcpy(&hash_key, p + g_scan.pill_eid_off + 8u, sizeof(hash_key));
     if (hash_key == 0) return;
 
     const char* sptr = NULL;
     size_t slen = 0;
-    if (!read_shared_string(p + 0x270, &sptr, &slen)) return;
+    if (!read_shared_string(p + g_scan.pill_str_off, &sptr, &slen)) return;
     if (!sptr || slen <= 10 || slen >= 200) return;
     if (memcmp(sptr, "reaction-", 9) != 0) return;
 
@@ -519,7 +475,7 @@ static void* normal_count_detour(RawAnyElement* sret, const uint8_t* self) {
     if (!cx || !g_gpui.img_new_addr || !g_gpui.img_into_any) return ret;
 
     uint64_t hash_key = 0;
-    memcpy(&hash_key, self + 0x30, sizeof(hash_key));
+    memcpy(&hash_key, self + g_scan.count_hash_off, sizeof(hash_key));
     if (hash_key == 0) return ret;
 
     int enabled = 0, max_av = 5;
@@ -610,6 +566,43 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     memset(&g_gpui, 0, sizeof(g_gpui));
     if (!load_locators()) return -2;
 
+    SbModule mod;
+    if (!sb_mod_from_hmodule(GetModuleHandleW(NULL), &mod)) {
+        sb_log(0, "who-reacted v3.0.0: failed to parse Discord.exe PE header");
+        return -3;
+    }
+
+    char cbuf[384];
+    size_t clen = 0;
+    char tag[24] = "fail";
+    bool ok_scan = false;
+    if (sb_cache_get(&g_api, WR_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        wr_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok_scan = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        DWORD t0 = GetTickCount();
+        ok_scan = wr_scan_exe(&mod, &g_scan);
+        DWORD dt = GetTickCount() - t0;
+        if (ok_scan) {
+            snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+            if (wr_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, WR_CACHE_KEY, cbuf);
+            }
+        }
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (!ok_scan) {
+        sb_log(0, "who-reacted v3.0.0: Discord.exe scan failed");
+        return -3;
+    }
+    g_gpui.normal_pill_func  = (uintptr_t)mod.base + (uintptr_t)g_scan.normal_pill;
+    g_gpui.burst_pill_func   = (uintptr_t)mod.base + (uintptr_t)g_scan.burst_pill;
+    g_gpui.normal_count_func = (uintptr_t)mod.base + (uintptr_t)g_scan.normal_count;
+
     int hooked = 0;
     if (g_gpui.normal_pill_func) {
         void* orig = NULL;
@@ -635,11 +628,13 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (hooked == 0 || !g_orig_normal_pill || !g_orig_normal_count) return -3;
 
     InterlockedExchange(&g_live, 1);
-    char msg[192];
+    char msg[256];
     snprintf(msg, sizeof(msg),
-             "who-reacted v2.4.2: ready (%d hooks, pill=%d/%d, cnt=%d, img_sz=0x%zx)",
-             hooked, g_orig_normal_pill != NULL, g_orig_burst_pill != NULL,
-             g_orig_normal_count != NULL, g_gpui.img_size);
+             "who-reacted v3.0.0: ready (c=%s, %d hooks, pill=%d/%d, cnt=%d, off=0x%X/0x%X/0x%X, img_sz=0x%zx)",
+             tag, hooked, g_orig_normal_pill != NULL, g_orig_burst_pill != NULL,
+             g_orig_normal_count != NULL,
+             g_scan.pill_eid_off, g_scan.pill_str_off, g_scan.count_hash_off,
+             g_gpui.img_size);
     sb_log(2, msg);
     return 0;
 }
@@ -776,10 +771,12 @@ __declspec(dllexport) void wr_status(const uint8_t* arg, size_t len, SunbirdRepl
     (void)arg; (void)len;
     char out[320];
     char ex_ek[MAX_EMOJI_KEY] = "-";
+    char tag[24];
     unsigned ex_cnt = 0;
     AcquireSRWLockShared(&g_lock);
     size_t cached = g_reactor_len;
     size_t pend = g_pending_len;
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
     if (g_reactor_len > 0) {
         snprintf(ex_ek, sizeof(ex_ek), "%s", g_reactors[0].emoji_key);
         ex_cnt = g_reactors[0].count;
@@ -787,7 +784,8 @@ __declspec(dllexport) void wr_status(const uint8_t* arg, size_t len, SunbirdRepl
     ReleaseSRWLockShared(&g_lock);
 
     snprintf(out, sizeof(out),
-             "v2.4.2 pill=%d/%d cnt=%d | seen=%lld inj=%lld cached=%zu pend=%zu ex=%s:%u",
+             "v3.0.0 c=%s pill=%d/%d cnt=%d | seen=%lld inj=%lld cached=%zu pend=%zu ex=%s:%u",
+             tag,
              g_orig_normal_pill != NULL, g_orig_burst_pill != NULL,
              g_orig_normal_count != NULL,
              (long long)g_stat_seen, (long long)g_stat_injected, cached, pend, ex_ek, ex_cnt);

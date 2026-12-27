@@ -10,26 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
+#include "../common/sb_scan.h"
+#include "mcb_scan.h"
 
 typedef struct __attribute__((aligned(16))) { uint8_t b[256];  } RawDiv;
 typedef struct __attribute__((aligned(8)))  { uint8_t b[32];   } RawAnyElement;
@@ -54,8 +36,6 @@ typedef void* (*SvgPathFn)(RawSvg* out, RawSvg* svg, const char* ptr, size_t len
 typedef void* (*SvgIntoAnyFn)(RawAnyElement* sret, RawSvg* svg);
 
 typedef void* (*MemberListRenderFn)(RawAnyElement* sret, uint8_t* self, void* window, void* cx);
-
-#define MEMBER_LIST_RENDER_RVA 0x0CF2FBEEULL
 
 #define W_FULL           0x3F80000000000002ULL
 #define ALIGN_CENTER     4
@@ -132,6 +112,8 @@ typedef struct {
 
 static SunbirdApi g_api;
 static GpuiSyms g_gpui;
+static McbScan g_scan;
+static char g_cache_tag[24] = "none";
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static volatile LONG g_live = 0;
 
@@ -345,14 +327,6 @@ static bool load_locators(void) {
         if (json_get_u64(buf, ok_s, ok_e, "into_any", &v) && IN_IMG(REBASE(v)))  g_gpui.svg_into_any = (SvgIntoAnyFn)REBASE(v);
         if (json_get_u64(buf, ok_s, ok_e, "size", &v))                           g_gpui.svg_size = (size_t)v;
         if (json_get_u64(buf, ok_s, ok_e, "style_box", &v))                      g_gpui.svg_style_box = (size_t)v;
-    }
-
-    uintptr_t ml_fn = mod + (uintptr_t)MEMBER_LIST_RENDER_RVA;
-    static const uint8_t ml_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0xB8,0xF8,0x15,0x00
-    };
-    if (IN_IMG(ml_fn + sizeof(ml_sig)) && memcmp((const void*)ml_fn, ml_sig, sizeof(ml_sig)) == 0) {
-        g_gpui.member_list_func = ml_fn;
     }
 
     free(buf);
@@ -634,20 +608,55 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
         sb_log(0, "member-count-bar: failed to load locators");
         return -2;
     }
-    if (!g_gpui.member_list_func) {
-        sb_log(0, "member-count-bar: binary signature mismatch (Discord updated?)");
+
+    SbModule mod;
+    if (!sb_mod_from_hmodule(GetModuleHandleW(NULL), &mod)) {
+        sb_log(0, "member-count-bar: failed to parse Discord.exe PE header");
         return -3;
     }
 
+    char cbuf[256];
+    size_t clen = 0;
+    char tag[24] = "fail";
+    bool ok_scan = false;
+    if (sb_cache_get(&g_api, MCB_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        mcb_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok_scan = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        DWORD t0 = GetTickCount();
+        ok_scan = mcb_scan_exe(&mod, &g_scan);
+        DWORD dt = GetTickCount() - t0;
+        if (ok_scan) {
+            snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+            if (mcb_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, MCB_CACHE_KEY, cbuf);
+            }
+        }
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (!ok_scan) {
+        sb_log(0, "member-count-bar v2.0.0: Discord.exe scan failed");
+        return -3;
+    }
+    g_gpui.member_list_func = (uintptr_t)mod.base + (uintptr_t)g_scan.member_list_render;
+
     void* orig = NULL;
     if (g_api.hook(g_api.context, (void*)g_gpui.member_list_func, (void*)member_list_detour, &orig) != 0 || !orig) {
-        sb_log(0, "member-count-bar: failed to hook ManaMemberList render");
+        sb_log(0, "member-count-bar v2.0.0: failed to hook ManaMemberList render");
         return -4;
     }
     g_orig_member_list = (MemberListRenderFn)orig;
 
     InterlockedExchange(&g_live, 1);
-    sb_log(2, "member-count-bar v1.1.1: ready (ManaMemberList top bar)");
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+             "member-count-bar v2.0.0: ready (c=%s, fn=0x%08X)",
+             tag, g_scan.member_list_render);
+    sb_log(2, msg);
     return 0;
 }
 
@@ -710,14 +719,17 @@ __declspec(dllexport) void mc_status(const uint8_t* arg, size_t len, SunbirdRepl
     uint64_t gid = g_cur_guild_id;
     char on_s[32];
     char tot_s[32];
+    char tag[24];
     uint32_t vc = g_voice_count;
     snprintf(on_s, sizeof(on_s), "%s", g_online_str);
     snprintf(tot_s, sizeof(tot_s), "%s", g_total_str[0] ? g_total_str : "-");
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
     ReleaseSRWLockShared(&g_lock);
 
     char out[256];
     snprintf(out, sizeof(out),
-             "v1.1.1 hook=%d svg=%d en=%d va=%d | guild=%llu on=%s tot=%s vc=%u | renders=%lld",
+             "v2.0.0 c=%s hook=%d svg=%d en=%d va=%d | guild=%llu on=%s tot=%s vc=%u | renders=%lld",
+             tag,
              g_orig_member_list != NULL,
              (g_gpui.svg_new && g_gpui.svg_path && g_gpui.svg_into_any),
              en, va, (unsigned long long)gid, on_s, tot_s, vc,

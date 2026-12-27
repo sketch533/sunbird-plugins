@@ -10,26 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
+#include "../common/sb_scan.h"
+#include "ww_scan.h"
 
 typedef struct __attribute__((aligned(16))) { uint8_t b[256];  } RawDiv;
 typedef struct __attribute__((aligned(8)))  { uint8_t b[32];   } RawAnyElement;
@@ -77,9 +59,6 @@ typedef void  (*VecGrowFn)(void* vec);
 
 typedef void* (*WrapPanelSlotFn)(void* sret, const char* name_ptr, size_t name_len, RawAnyElement* elem);
 typedef void* (*VoicePanelCxFn)(void* out, void* cx);
-
-#define WRAP_PANEL_SLOT_RVA   0x076BA9F9ULL
-#define VOICE_PANEL_CX_RVA    0x078E7729ULL
 
 #define W_FULL                0x3F80000000000002ULL
 #define ALIGN_CENTER          4
@@ -179,6 +158,8 @@ typedef struct {
 
 static SunbirdApi g_api;
 static GpuiSyms g_gpui;
+static WwScan g_scan;
+static char g_cache_tag[24] = "none";
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static volatile LONG g_live = 0;
 
@@ -441,22 +422,6 @@ static bool load_locators(void) {
                 g_gpui.listener_grow = (VecGrowFn)REBASE(v);
             }
         }
-    }
-
-    static const uint8_t sig_wrap[16] = {
-        0x55,0x56,0x57,0x48,0x81,0xEC,0xD0,0x04,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80,0x00
-    };
-    static const uint8_t sig_cx[16] = {
-        0x56,0x48,0x83,0xEC,0x20,0x48,0x89,0xCE,0x48,0x89,0xD1,0xE8,0x7A,0x59,0x51,0x01
-    };
-
-    uintptr_t wrap_fn = mod + (uintptr_t)WRAP_PANEL_SLOT_RVA;
-    if (IN_IMG(wrap_fn + 16) && memcmp((const void*)wrap_fn, sig_wrap, 16) == 0) {
-        g_gpui.wrap_panel_func = wrap_fn;
-    }
-    uintptr_t cx_fn = mod + (uintptr_t)VOICE_PANEL_CX_RVA;
-    if (IN_IMG(cx_fn + 16) && memcmp((const void*)cx_fn, sig_cx, 16) == 0) {
-        g_gpui.voice_cx_func = cx_fn;
     }
 
     free(buf);
@@ -916,27 +881,67 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
         sb_log(0, "whos-watching: failed to load GPUI locators");
         return -2;
     }
-    if (!g_gpui.wrap_panel_func || !g_gpui.voice_cx_func) {
-        sb_log(0, "whos-watching: binary signature mismatch (Discord updated?)");
+
+    SbModule mod;
+    if (!sb_mod_from_hmodule(GetModuleHandleW(NULL), &mod)) {
+        sb_log(0, "whos-watching: failed to parse Discord.exe PE header");
         return -3;
     }
 
+    char cbuf[256];
+    size_t clen = 0;
+    char tag[24] = "fail";
+    bool ok_scan = false;
+    if (sb_cache_get(&g_api, WW_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        ww_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok_scan = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        SbLocators loc;
+        if (sb_loc_load_api(&g_api, &loc)) {
+            DWORD t0 = GetTickCount();
+            ok_scan = ww_scan_exe(&mod, &loc, &g_scan);
+            DWORD dt = GetTickCount() - t0;
+            sb_loc_free(&loc);
+            if (ok_scan) {
+                snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+                if (ww_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                    sb_cache_put(&g_api, WW_CACHE_KEY, cbuf);
+                }
+            }
+        }
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (!ok_scan) {
+        sb_log(0, "whos-watching v3.0.0: Discord.exe scan failed");
+        return -3;
+    }
+    g_gpui.wrap_panel_func = (uintptr_t)mod.base + (uintptr_t)g_scan.wrap_panel_slot;
+    g_gpui.voice_cx_func   = (uintptr_t)mod.base + (uintptr_t)g_scan.voice_panel_cx;
+
     void* orig = NULL;
     if (g_api.hook(g_api.context, (void*)g_gpui.wrap_panel_func, (void*)wrap_panel_slot_detour, &orig) != 0 || !orig) {
-        sb_log(0, "whos-watching: failed to hook wrap_panel_slot");
+        sb_log(0, "whos-watching v3.0.0: failed to hook wrap_panel_slot");
         return -4;
     }
     g_orig_wrap_panel = (WrapPanelSlotFn)orig;
 
     orig = NULL;
     if (g_api.hook(g_api.context, (void*)g_gpui.voice_cx_func, (void*)voice_cx_detour, &orig) != 0 || !orig) {
-        sb_log(0, "whos-watching: failed to hook voice_panel_cx");
+        sb_log(0, "whos-watching v3.0.0: failed to hook voice_panel_cx");
         return -4;
     }
     g_orig_voice_cx = (VoicePanelCxFn)orig;
 
     InterlockedExchange(&g_live, 1);
-    sb_log(2, "whos-watching v2.0.2: ready (compact spectators panel + click-to-copy)");
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "whos-watching v3.0.0: ready (c=%s, wrap=0x%08X, cx=0x%08X)",
+             tag, g_scan.wrap_panel_slot, g_scan.voice_panel_cx);
+    sb_log(2, msg);
     return 0;
 }
 
@@ -1039,11 +1044,14 @@ __declspec(dllexport) void ww_status(const uint8_t* arg, size_t len, SunbirdRepl
     AcquireSRWLockShared(&g_lock);
     int st = g_streaming;
     uint32_t vc = g_viewer_count;
+    char tag[24];
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
     ReleaseSRWLockShared(&g_lock);
 
     char out[384];
     snprintf(out, sizeof(out),
-             "v2.0.2 hooks=%d%d gpui=%d%d cx=%d stream=%d viewers=%u | wrap=%lld vp=%lld inj=%lld hov=%ld(%lld) pin=%ld clk=%lld",
+             "v3.0.0 c=%s hooks=%d%d gpui=%d%d cx=%d stream=%d viewers=%u | wrap=%lld vp=%lld inj=%lld hov=%ld(%lld) pin=%ld clk=%lld",
+             tag,
              g_orig_wrap_panel != NULL,
              g_orig_voice_cx != NULL,
              g_gpui.img_new_addr != 0 && g_gpui.img_into_any != NULL,

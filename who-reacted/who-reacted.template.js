@@ -1,5 +1,5 @@
 // @description Shows mini avatars of users who reacted directly inside reaction pills (Vencord WhoReacted port) + fixed "Who reacted" sheet
-// @version 2.4.2
+// @version 3.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions gateway discord native

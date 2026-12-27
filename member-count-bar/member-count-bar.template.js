@@ -1,5 +1,5 @@
 // @description Shows online, total members, and active voice count at the top of the Member List (like Vencord MemberCount)
-// @version 1.1.1
+// @version 2.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions gateway discord native
