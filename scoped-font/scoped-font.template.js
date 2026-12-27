@@ -1,5 +1,5 @@
 // @description Scoped custom font (JetBrains Mono) only in messages, usernames, quotes, code, and composer input (matching Vencord font.theme.css)
-// @version 1.1.0
+// @version 2.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions native
@@ -204,7 +204,7 @@ phoenix.onUnload(() => {
   try {
     libId = await phoenix.native.load(NATIVE_URL, NATIVE_SHA256);
     pushNativeConfig();
-    phoenix.log.info("[scoped-font] v1.1.0 ready");
+    phoenix.log.info("[scoped-font] v2.0.0 ready");
   } catch (e) {
     phoenix.log.error("[scoped-font] init failed:", e);
   }

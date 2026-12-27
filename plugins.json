@@ -13,7 +13,7 @@
     { "name": "drag-favorite-gifs", "dir": "drag-favorite-gifs", "kind": "native", "wave": 2, "publish": true },
     { "name": "image-zoom", "dir": "image-zoom", "kind": "native", "wave": 2, "publish": true },
     { "name": "mention-avatars", "dir": "mention-avatars", "kind": "native", "wave": 2, "publish": true },
-    { "name": "scoped-font", "dir": "scoped-font", "kind": "native", "wave": 3, "publish": false },
+    { "name": "scoped-font", "dir": "scoped-font", "kind": "native", "wave": 3, "publish": true },
     { "name": "modern-indicators", "dir": "modern-indicators", "kind": "native", "wave": 3, "publish": true }
   ]
 }

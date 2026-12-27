@@ -204,25 +204,8 @@ int main(void) {
 
 /* ---------------- Sunbird Native ABI & Discord.exe Hooks ---------------- */
 
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
+#include "../common/sb_scan.h"
+#include "sf_scan.h"
 
 typedef struct __attribute__((aligned(16))) { uint8_t b[256]; } RawDiv;
 typedef struct __attribute__((aligned(8)))  { uint8_t b[32];  } RawAnyElement;
@@ -234,36 +217,7 @@ typedef struct __attribute__((aligned(8))) {
     size_t len;
 } SharedString;
 
-/* Verified RVAs for Discord Phoenix 2.0.36116.0 (ZERO overlap with Sunbird hooks) */
-#define MSG_BODY_WRAPPER_RVA   0x06B5DB4Au
-#define TYPO_1_WRAP_RVA        0x083A18E0u
-#define TYPO_2_INNER_RVA       0x10AA5F8Eu
-#define TYPO_2_WRAP_RVA        0x10AA5D75u
-#define TYPO_3_WRAP_RVA        0x0735149Eu
-#define COMPOSER_WRAPPER_RVA   0x073576E0u
-#define DIV_TYPOGRAPHY_RVA     0x0A1BC090u
-#define DIV_FONT_FAMILY_RVA    0x0A052540u
-#define MANA_TEXT_NEW_RVA      0x0A1CD9C0u
-
-#define HEADER_NAME_RET_RVA    0x06F9BC36u
-#define MEMBER_NAME_RET_RVA    0x0EA9CCD7u
-#define ACTIVITY_NAME_RET_RVA  0x0EAB08BAu
-#define REPLY_BAR_NAME_RET_RVA 0x06F0A0A3u
-#define VU_NAME_TYPO_RET_RVA   0x059F8EF2u
-#define FRIEND_TEXT_RET_1_RVA  0x0320B1B6u
-#define FRIEND_TEXT_RET_2_RVA  0x0320B71Du
-
-#define NODE_FONT_FAMILY_1_RVA 0x08323282u
-#define NODE_FONT_SIZE_1_RVA   0x083237C6u
-#define NODE_FONT_WEIGHT_1_RVA 0x083A130Bu
-
-#define NODE_FONT_FAMILY_2_RVA 0x10A97014u
-#define NODE_FONT_WEIGHT_2_RVA 0x10AA5192u
-
-#define NODE_FONT_FAMILY_3_RVA 0x06FDB006u
-#define NODE_FONT_WEIGHT_3_RVA 0x07350BAEu
-
-#define W_FULL                 0x3F80000000000002ULL
+#define W_FULL 0x3F80000000000002ULL
 
 static inline uint64_t gpui_px(float px) {
     uint32_t bits = 0;
@@ -312,6 +266,8 @@ static uintptr_t g_image_base = 0;
 static volatile LONG g_live = 0;
 static bool g_gpui_ok = false;
 static GpuiSyms g_gpui;
+static SfScan g_scan;
+static char g_cache_tag[24] = "none";
 
 static NodeFontFamilyFn g_node_font_family_1 = NULL;
 static NodeFloatFn      g_node_font_size_1   = NULL;
@@ -321,15 +277,18 @@ static NodeFloatFn      g_node_font_weight_2 = NULL;
 static NodeFontFamilyFn g_node_font_family_3 = NULL;
 static NodeFloatFn      g_node_font_weight_3 = NULL;
 static DivFontFamilyFn  g_div_font_family    = NULL;
+static NodeFontFamilyFn g_node_font_family_4 = NULL;
+static NodeFloatFn      g_node_font_weight_4 = NULL;
 
-static MsgBodyWrapperFn  g_orig_msg_body  = NULL;
-static Typo1WrapFn       g_orig_typo1     = NULL;
-static Typo2InnerFn      g_orig_typo2     = NULL;
+static MsgBodyWrapperFn  g_orig_msg_body   = NULL;
+static Typo1WrapFn       g_orig_typo1      = NULL;
+static Typo2InnerFn      g_orig_typo2      = NULL;
 static Typo1WrapFn       g_orig_typo2_wrap = NULL;
 static Typo1WrapFn       g_orig_typo3_wrap = NULL;
-static ComposerWrapperFn g_orig_composer  = NULL;
-static DivTypographyFn   g_orig_div_typo  = NULL;
-static ManaTextNewFn     g_orig_mana_text = NULL;
+static ComposerWrapperFn g_orig_composer   = NULL;
+static DivTypographyFn   g_orig_div_typo   = NULL;
+static ManaTextNewFn     g_orig_mana_text  = NULL;
+static Typo2InnerFn      g_orig_typo4      = NULL;
 
 static _Thread_local int tls_in_msg_body = 0;
 
@@ -345,195 +304,6 @@ static volatile LONG g_cnt_composer = 0;
 
 static void sb_log(uint32_t level, const char* msg) {
     if (g_api.log && msg) g_api.log(g_api.context, level, (const uint8_t*)msg, strlen(msg));
-}
-
-/* ---------------- Minimal JSON Parser (matches whos_watching.c) ---------------- */
-typedef struct { char buf[2048]; size_t len; } StrSlot;
-static void reply_str(void* slot, const uint8_t* bytes, size_t len) {
-    StrSlot* s = (StrSlot*)slot;
-    size_t n = len < sizeof(s->buf) - 1 ? len : sizeof(s->buf) - 1;
-    memcpy(s->buf, bytes, n);
-    s->buf[n] = '\0';
-    s->len = n;
-}
-
-static size_t skip_ws(const char* s, size_t p, size_t end) {
-    while (p < end && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) p++;
-    return p;
-}
-static size_t skip_str(const char* s, size_t p, size_t end) {
-    if (p >= end || s[p] != '"') return p;
-    p++;
-    while (p < end) {
-        if (s[p] == '\\' && p + 1 < end) { p += 2; continue; }
-        if (s[p] == '"') return p + 1;
-        p++;
-    }
-    return end;
-}
-static size_t skip_value(const char* s, size_t p, size_t end) {
-    p = skip_ws(s, p, end);
-    if (p >= end) return end;
-    if (s[p] == '"') return skip_str(s, p, end);
-    if (s[p] == '{' || s[p] == '[') {
-        int d = 0;
-        while (p < end) {
-            if (s[p] == '"') { p = skip_str(s, p, end); continue; }
-            if (s[p] == '{' || s[p] == '[') d++;
-            else if (s[p] == '}' || s[p] == ']') { d--; if (d == 0) return p + 1; }
-            p++;
-        }
-        return end;
-    }
-    while (p < end && s[p] != ',' && s[p] != '}' && s[p] != ']' && s[p] != ' ' && s[p] != '\r' && s[p] != '\n' && s[p] != '\t') p++;
-    return p;
-}
-static bool json_find_field(const char* s, size_t os, size_t oe, const char* key, size_t* vs, size_t* ve) {
-    size_t klen = strlen(key);
-    size_t p = skip_ws(s, os, oe);
-    if (p >= oe || s[p] != '{') return false;
-    p++;
-    while (p < oe) {
-        p = skip_ws(s, p, oe);
-        if (p >= oe || s[p] == '}') return false;
-        if (s[p] == ',') { p++; continue; }
-        if (s[p] != '"') return false;
-        size_t ks = p + 1;
-        size_t ke_q = skip_str(s, p, oe);
-        if (ke_q <= ks) return false;
-        size_t ke = ke_q - 1;
-        p = skip_ws(s, ke_q, oe);
-        if (p >= oe || s[p] != ':') return false;
-        p = skip_ws(s, p + 1, oe);
-        size_t val_s = p;
-        size_t val_e = skip_value(s, p, oe);
-        if (ke - ks == klen && memcmp(s + ks, key, klen) == 0) {
-            *vs = val_s; *ve = val_e; return true;
-        }
-        p = val_e;
-    }
-    return false;
-}
-static bool json_get_u64(const char* s, size_t os, size_t oe, const char* key, uint64_t* out) {
-    size_t vs, ve;
-    if (!json_find_field(s, os, oe, key, &vs, &ve)) return false;
-    if (vs >= ve || s[vs] < '0' || s[vs] > '9') return false;
-    char tmp[32];
-    size_t n = ve - vs;
-    if (n >= sizeof(tmp)) return false;
-    memcpy(tmp, s + vs, n); tmp[n] = '\0';
-    *out = strtoull(tmp, NULL, 10);
-    return true;
-}
-static bool json_get_u64_arr(const char* s, size_t os, size_t oe, const char* key, size_t* out, int count) {
-    size_t vs, ve;
-    if (!json_find_field(s, os, oe, key, &vs, &ve)) return false;
-    if (vs >= ve || s[vs] != '[') return false;
-    size_t p = vs + 1;
-    for (int i = 0; i < count; i++) {
-        p = skip_ws(s, p, ve);
-        if (p >= ve || s[p] < '0' || s[p] > '9') return false;
-        char* ep = NULL;
-        out[i] = (size_t)strtoull(s + p, &ep, 10);
-        p = (size_t)(ep - s);
-        p = skip_ws(s, p, ve);
-        if (i + 1 < count) {
-            if (p >= ve || s[p] != ',') return false;
-            p++;
-        }
-    }
-    return true;
-}
-
-static bool load_gpui_locators(void) {
-    StrSlot home = {0};
-    if (!g_api.query || g_api.query(g_api.context, (const uint8_t*)"home", 4, reply_str, &home) != 0 || home.len == 0) {
-        return false;
-    }
-    char path_utf8[2100];
-    snprintf(path_utf8, sizeof(path_utf8), "%s\\locators.json", home.buf);
-    wchar_t path_w[2100];
-    if (MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, path_w, 2100) <= 0) return false;
-
-    HANDLE hf = CreateFileW(path_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hf == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER fsz;
-    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > 8 * 1024 * 1024) {
-        CloseHandle(hf);
-        return false;
-    }
-    size_t len = (size_t)fsz.QuadPart;
-    char* buf = (char*)malloc(len + 1);
-    if (!buf) { CloseHandle(hf); return false; }
-    DWORD rd = 0;
-    bool ok_read = ReadFile(hf, buf, (DWORD)len, &rd, NULL) && rd == len;
-    CloseHandle(hf);
-    if (!ok_read) { free(buf); return false; }
-    buf[len] = '\0';
-
-    uintptr_t mod = (uintptr_t)GetModuleHandleW(NULL);
-    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)mod;
-    IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)(mod + dos->e_lfanew);
-    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    uintptr_t cur_base = mod + sec->VirtualAddress;
-
-    uint64_t saved_base = 0;
-    if (!json_get_u64(buf, 0, len, "base", &saved_base) || saved_base == 0) { free(buf); return false; }
-    size_t res_s = 0, res_e = len;
-    if (!json_find_field(buf, 0, len, "results", &res_s, &res_e)) { res_s = 0; res_e = len; }
-
-    #define REBASE(val) ((uintptr_t)(cur_base + ((uint64_t)(val) - saved_base)))
-
-    bool ok = true;
-    size_t s1, e1, ok_s, ok_e;
-    uint64_t v = 0;
-
-    if (json_find_field(buf, res_s, res_e, "locate::gpui::gpui", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e)) {
-        ok &= json_get_u64(buf, ok_s, ok_e, "caller_loc", &v);    g_gpui.caller_loc    = (const void*)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_new", &v);       g_gpui.div_new       = (DivNewFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_flex_col", &v);  g_gpui.div_flex_col  = (DivMutFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_style_mut", &v); g_gpui.div_style_mut = (DivStyleMutFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_into_any", &v);  g_gpui.div_into_any  = (DivIntoAnyFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_push_any", &v);  g_gpui.div_push_any  = (DivPushAnyFn)REBASE(v);
-    } else ok = false;
-
-    if (json_find_field(buf, res_s, res_e, "gpui_layout::gpui_layouts", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e)) {
-        size_t div_s, div_e, st_s, st_e;
-        if (json_find_field(buf, ok_s, ok_e, "div", &div_s, &div_e)) {
-            ok &= json_get_u64(buf, div_s, div_e, "size", &v);
-            g_gpui.div_size = (size_t)v;
-            ok &= json_get_u64(buf, div_s, div_e, "children", &v);
-            g_gpui.off_div_children = (size_t)v;
-        } else ok = false;
-        if (json_find_field(buf, ok_s, ok_e, "style", &st_s, &st_e)) {
-            size_t sz_arr[2] = {0}, min_arr[2] = {0};
-            ok &= json_get_u64(buf, st_s, st_e, "bytes", &v);       g_gpui.style_bytes     = (size_t)v;
-            ok &= json_get_u64(buf, st_s, st_e, "font_family", &v); g_gpui.off_font_family = (size_t)v;
-            ok &= json_get_u64(buf, st_s, st_e, "font_size", &v);   g_gpui.off_font_size   = (size_t)v;
-            ok &= json_get_u64(buf, st_s, st_e, "font_weight", &v); g_gpui.off_font_weight = (size_t)v;
-            ok &= json_get_u64(buf, st_s, st_e, "flex_grow", &v);   g_gpui.off_flex_grow   = (size_t)v;
-            ok &= json_get_u64_arr(buf, st_s, st_e, "size", sz_arr, 2);      g_gpui.off_size0     = sz_arr[0];
-            ok &= json_get_u64_arr(buf, st_s, st_e, "min_size", min_arr, 2); g_gpui.off_min_size0 = min_arr[0];
-        } else ok = false;
-    } else ok = false;
-
-    #undef REBASE
-    free(buf);
-
-    if (ok) {
-        if (g_gpui.div_size == 0 || g_gpui.div_size > sizeof(RawDiv) ||
-            g_gpui.off_font_family + sizeof(SharedString) > g_gpui.style_bytes ||
-            g_gpui.off_font_size + sizeof(uint64_t) > g_gpui.style_bytes ||
-            g_gpui.off_font_weight + 8 > g_gpui.style_bytes ||
-            g_gpui.off_flex_grow + 8 > g_gpui.style_bytes ||
-            g_gpui.off_size0 + 8 > g_gpui.style_bytes ||
-            g_gpui.off_min_size0 + 8 > g_gpui.style_bytes) {
-            ok = false;
-        }
-    }
-    return ok;
 }
 
 static ScopedFontCfg snapshot_cfg(void) {
@@ -571,7 +341,7 @@ static void* typo1_wrap_detour(void* node, uint32_t style) {
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res) {
         ScopedFontCfg cfg = snapshot_cfg();
         if (cfg.enabled && cfg.font_len > 0) {
-            if (ret_rva == HEADER_NAME_RET_RVA && cfg.usernames) {
+            if (ret_rva == (uintptr_t)g_scan.header_name_ret && cfg.usernames) {
                 res = g_node_font_family_1(res, cfg.font_ptr, cfg.font_len);
                 if (res && cfg.bold_usernames) {
                     res = g_node_font_weight_1(res, 700.0f);
@@ -590,14 +360,22 @@ static void* typo2_inner_detour(void* node, uint32_t style, uint8_t compact) {
     uintptr_t ret_rva = (uintptr_t)__builtin_return_address(0) - g_image_base;
     void* res = g_orig_typo2(node, style, compact);
 
-    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res && ret_rva == MEMBER_NAME_RET_RVA) {
-        ScopedFontCfg cfg = snapshot_cfg();
-        if (cfg.enabled && cfg.member_names && cfg.font_len > 0) {
-            res = g_node_font_family_2(res, cfg.font_ptr, cfg.font_len);
-            if (res && cfg.bold_usernames) {
-                res = g_node_font_weight_2(res, 700.0f);
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res) {
+        bool is_member = (ret_rva == (uintptr_t)g_scan.member_name_ret) ||
+                         (g_scan.member_name_ret_grad != 0 && ret_rva == (uintptr_t)g_scan.member_name_ret_grad);
+        bool is_act_grad = (!is_member && g_scan.activity_name_ret_grad != 0 &&
+                            ret_rva == (uintptr_t)g_scan.activity_name_ret_grad);
+        if (is_member || is_act_grad) {
+            ScopedFontCfg cfg = snapshot_cfg();
+            if (cfg.enabled && cfg.font_len > 0 &&
+                ((is_member && cfg.member_names) || (is_act_grad && cfg.activity_names))) {
+                res = g_node_font_family_2(res, cfg.font_ptr, cfg.font_len);
+                if (res && cfg.bold_usernames) {
+                    res = g_node_font_weight_2(res, 700.0f);
+                }
+                if (is_member) InterlockedIncrement(&g_cnt_member_name);
+                else InterlockedIncrement(&g_cnt_activity_name);
             }
-            InterlockedIncrement(&g_cnt_member_name);
         }
     }
     return res;
@@ -607,7 +385,8 @@ static void* typo2_wrap_detour(void* node, uint32_t style) {
     uintptr_t ret_rva = (uintptr_t)__builtin_return_address(0) - g_image_base;
     void* res = g_orig_typo2_wrap(node, style);
 
-    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res && ret_rva == ACTIVITY_NAME_RET_RVA) {
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res &&
+        ret_rva == (uintptr_t)g_scan.activity_name_ret) {
         ScopedFontCfg cfg = snapshot_cfg();
         if (cfg.enabled && cfg.activity_names && cfg.font_len > 0) {
             res = g_node_font_family_2(res, cfg.font_ptr, cfg.font_len);
@@ -624,7 +403,8 @@ static void* typo3_wrap_detour(void* node, uint32_t style) {
     uintptr_t ret_rva = (uintptr_t)__builtin_return_address(0) - g_image_base;
     void* res = g_orig_typo3_wrap(node, style);
 
-    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res && ret_rva == REPLY_BAR_NAME_RET_RVA) {
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res &&
+        ret_rva == (uintptr_t)g_scan.reply_bar_name_ret) {
         ScopedFontCfg cfg = snapshot_cfg();
         if (cfg.enabled && cfg.usernames && cfg.font_len > 0) {
             res = g_node_font_family_3(res, cfg.font_ptr, cfg.font_len);
@@ -689,7 +469,8 @@ static void* div_typography_detour(RawDiv* sret, RawDiv* div, uint16_t style, ui
     uintptr_t ret_rva = (uintptr_t)__builtin_return_address(0) - g_image_base;
     void* res = g_orig_div_typo(sret, div, style, flag);
 
-    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && g_gpui_ok && sret && ret_rva == VU_NAME_TYPO_RET_RVA) {
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && g_gpui_ok && sret &&
+        ret_rva == (uintptr_t)g_scan.vu_name_typo_ret) {
         ScopedFontCfg cfg = snapshot_cfg();
         if (cfg.enabled && cfg.voice_names && cfg.font_len > 0) {
             RawDiv tmp;
@@ -711,19 +492,34 @@ static void* div_typography_detour(RawDiv* sret, RawDiv* div, uint16_t style, ui
     return res;
 }
 
+static void* typo4_inner_detour(void* node, uint32_t style, uint8_t compact) {
+    uintptr_t ret_rva = (uintptr_t)__builtin_return_address(0) - g_image_base;
+    void* res = g_orig_typo4(node, style, compact);
+
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && res &&
+        (ret_rva == (uintptr_t)g_scan.vu_leyline_ret_1 ||
+         (g_scan.vu_leyline_ret_2 != 0 && ret_rva == (uintptr_t)g_scan.vu_leyline_ret_2))) {
+        ScopedFontCfg cfg = snapshot_cfg();
+        if (cfg.enabled && cfg.voice_names && cfg.font_len > 0) {
+            res = g_node_font_family_4(res, cfg.font_ptr, cfg.font_len);
+            if (res && cfg.bold_usernames) {
+                res = g_node_font_weight_4(res, 700.0f);
+            }
+            InterlockedIncrement(&g_cnt_voice_name);
+        }
+    }
+    return res;
+}
+
 static void* mana_text_new_detour(void* sret, uint16_t variant, void* text_ss, const void* caller_loc) {
     uintptr_t ret_rva = (uintptr_t)__builtin_return_address(0) - g_image_base;
     void* res = g_orig_mana_text(sret, variant, text_ss, caller_loc);
 
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && g_gpui_ok && sret &&
-        (ret_rva == FRIEND_TEXT_RET_1_RVA || ret_rva == FRIEND_TEXT_RET_2_RVA)) {
+        (ret_rva == (uintptr_t)g_scan.friend_text_ret_1 ||
+         (g_scan.friend_text_ret_2 != 0 && ret_rva == (uintptr_t)g_scan.friend_text_ret_2))) {
         ScopedFontCfg cfg = snapshot_cfg();
         if (cfg.enabled && cfg.friend_names && cfg.font_len > 0) {
-            /*
-             * ManaText stores its StyleRefinement (640 bytes) directly at sret + 0x10,
-             * freshly initialized by StyleRefinement::default(), and ManaText::render_once
-             * merges it via StyleRefinement::refine after Div::typography.
-             */
             uint8_t* st = (uint8_t*)sret + 0x10;
             uint8_t old_tag = st[g_gpui.off_font_family];
             if (old_tag == 0xFF || old_tag < 0x19) {
@@ -752,12 +548,13 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (!api || api->version < 1 || !api->hook) return -1;
     g_api = *api;
 
-    uintptr_t base = (uintptr_t)GetModuleHandleW(NULL);
-    if (!base) {
-        sb_log(0, "scoped-font: GetModuleHandleW(NULL) failed");
+    HMODULE h_exe = GetModuleHandleW(NULL);
+    SbModule mod;
+    if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
+        sb_log(0, "scoped-font v2.0.0: PE parse failed");
         return -2;
     }
-    g_image_base = base;
+    g_image_base = (uintptr_t)mod.base;
 
     /* Default font: JetBrains Mono */
     AcquireSRWLockExclusive(&g_cfg_lock);
@@ -766,102 +563,155 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     g_cfg.font_len = flen;
     ReleaseSRWLockExclusive(&g_cfg_lock);
 
-    /* Resolve direct Mana node helpers */
-    g_node_font_family_1 = (NodeFontFamilyFn)(base + NODE_FONT_FAMILY_1_RVA);
-    g_node_font_size_1   = (NodeFloatFn)(base + NODE_FONT_SIZE_1_RVA);
-    g_node_font_weight_1 = (NodeFloatFn)(base + NODE_FONT_WEIGHT_1_RVA);
-    g_node_font_family_2 = (NodeFontFamilyFn)(base + NODE_FONT_FAMILY_2_RVA);
-    g_node_font_weight_2 = (NodeFloatFn)(base + NODE_FONT_WEIGHT_2_RVA);
-    g_node_font_family_3 = (NodeFontFamilyFn)(base + NODE_FONT_FAMILY_3_RVA);
-    g_node_font_weight_3 = (NodeFloatFn)(base + NODE_FONT_WEIGHT_3_RVA);
-    g_div_font_family    = (DivFontFamilyFn)(base + DIV_FONT_FAMILY_RVA);
+    char cbuf[2048];
+    size_t clen = 0;
+    bool ok = false;
+    char tag[24];
+    if (sb_cache_get(&g_api, SF_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        sf_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        SbLocators loc;
+        if (!sb_loc_load_api(&g_api, &loc)) {
+            sb_log(0, "scoped-font v2.0.0: locators.json load failed");
+            return -2;
+        }
+        DWORD t0 = GetTickCount();
+        ok = sf_scan_resolve(&mod, &loc, &g_scan);
+        DWORD dt = GetTickCount() - t0;
+        sb_loc_free(&loc);
+        if (ok) {
+            snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+            if (sf_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, SF_CACHE_KEY, cbuf);
+            }
+        } else {
+            snprintf(tag, sizeof(tag), "fail");
+        }
+    }
+    AcquireSRWLockExclusive(&g_cfg_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_cfg_lock);
 
-    g_gpui_ok = load_gpui_locators();
-    if (!g_gpui_ok) {
-        sb_log(1, "scoped-font: GPUI locators unavailable (composer font wrapper skipped)");
+    if (!ok) {
+        sb_log(0, "scoped-font v2.0.0: dynamic scan failed");
+        return -3;
+    }
+
+    uintptr_t base = g_image_base;
+    g_gpui.caller_loc       = (const void*)(base + (uintptr_t)g_scan.gpui_caller_loc);
+    g_gpui.div_new          = (DivNewFn)(base + (uintptr_t)g_scan.gpui_div_new);
+    g_gpui.div_flex_col     = (DivMutFn)(base + (uintptr_t)g_scan.gpui_div_flex_col);
+    g_gpui.div_style_mut    = (DivStyleMutFn)(base + (uintptr_t)g_scan.gpui_div_style_mut);
+    g_gpui.div_into_any     = (DivIntoAnyFn)(base + (uintptr_t)g_scan.gpui_div_into_any);
+    g_gpui.div_push_any     = (DivPushAnyFn)(base + (uintptr_t)g_scan.gpui_div_push_any);
+    g_gpui.div_size         = (size_t)g_scan.div_size;
+    g_gpui.off_div_children = (size_t)g_scan.off_div_children;
+    g_gpui.style_bytes      = (size_t)g_scan.style_bytes;
+    g_gpui.off_font_family  = (size_t)g_scan.off_font_family;
+    g_gpui.off_font_size    = (size_t)g_scan.off_font_size;
+    g_gpui.off_font_weight  = (size_t)g_scan.off_font_weight;
+    g_gpui.off_flex_grow    = (size_t)g_scan.off_flex_grow;
+    g_gpui.off_size0        = (size_t)g_scan.off_size0;
+    g_gpui.off_min_size0    = (size_t)g_scan.off_min_size0;
+    g_gpui_ok = true;
+
+    g_node_font_family_1 = (NodeFontFamilyFn)(base + (uintptr_t)g_scan.node_font_family_1);
+    g_node_font_size_1   = (NodeFloatFn)(base + (uintptr_t)g_scan.node_font_size_1);
+    g_node_font_weight_1 = (NodeFloatFn)(base + (uintptr_t)g_scan.node_font_weight_1);
+    g_node_font_family_2 = (NodeFontFamilyFn)(base + (uintptr_t)g_scan.node_font_family_2);
+    g_node_font_weight_2 = (NodeFloatFn)(base + (uintptr_t)g_scan.node_font_weight_2);
+    g_node_font_family_3 = (NodeFontFamilyFn)(base + (uintptr_t)g_scan.node_font_family_3);
+    g_node_font_weight_3 = (NodeFloatFn)(base + (uintptr_t)g_scan.node_font_weight_3);
+    g_div_font_family    = (DivFontFamilyFn)(base + (uintptr_t)g_scan.div_font_family);
+    if (g_scan.typo4_inner != 0) {
+        g_node_font_family_4 = (NodeFontFamilyFn)(base + (uintptr_t)g_scan.node_font_family_4);
+        g_node_font_weight_4 = (NodeFloatFn)(base + (uintptr_t)g_scan.node_font_weight_4);
     }
 
     int h_ok = 0;
+    int h_total = (g_scan.typo4_inner != 0) ? 9 : 8;
     void* orig = NULL;
 
-    uint8_t* t_msg = (uint8_t*)(base + MSG_BODY_WRAPPER_RVA);
-    if (*t_msg == 0x55 && g_api.hook(g_api.context, t_msg, (void*)msg_body_wrapper_detour, &orig) == 0 && orig) {
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.msg_body_wrapper), (void*)msg_body_wrapper_detour, &orig) == 0 && orig) {
         g_orig_msg_body = (MsgBodyWrapperFn)orig;
         h_ok++;
     } else {
-        sb_log(0, "scoped-font: failed to hook msg_body_wrapper");
+        sb_log(0, "scoped-font v2.0.0: failed to hook msg_body_wrapper");
     }
 
     orig = NULL;
-    uint8_t* t_t1 = (uint8_t*)(base + TYPO_1_WRAP_RVA);
-    if (*t_t1 == 0x55 && g_api.hook(g_api.context, t_t1, (void*)typo1_wrap_detour, &orig) == 0 && orig) {
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.typo1_wrap), (void*)typo1_wrap_detour, &orig) == 0 && orig) {
         g_orig_typo1 = (Typo1WrapFn)orig;
         h_ok++;
     } else {
-        sb_log(0, "scoped-font: failed to hook typo1_wrap");
+        sb_log(0, "scoped-font v2.0.0: failed to hook typo1_wrap");
     }
 
     orig = NULL;
-    uint8_t* t_t2 = (uint8_t*)(base + TYPO_2_INNER_RVA);
-    if (*t_t2 == 0x55 && g_api.hook(g_api.context, t_t2, (void*)typo2_inner_detour, &orig) == 0 && orig) {
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.typo2_inner), (void*)typo2_inner_detour, &orig) == 0 && orig) {
         g_orig_typo2 = (Typo2InnerFn)orig;
         h_ok++;
     } else {
-        sb_log(0, "scoped-font: failed to hook typo2_inner");
+        sb_log(0, "scoped-font v2.0.0: failed to hook typo2_inner");
     }
 
     orig = NULL;
-    uint8_t* t_t2w = (uint8_t*)(base + TYPO_2_WRAP_RVA);
-    if (*t_t2w == 0x55 && g_api.hook(g_api.context, t_t2w, (void*)typo2_wrap_detour, &orig) == 0 && orig) {
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.typo2_wrap), (void*)typo2_wrap_detour, &orig) == 0 && orig) {
         g_orig_typo2_wrap = (Typo1WrapFn)orig;
         h_ok++;
     } else {
-        sb_log(1, "scoped-font: failed to hook typo2_wrap");
+        sb_log(1, "scoped-font v2.0.0: failed to hook typo2_wrap");
     }
 
     orig = NULL;
-    uint8_t* t_t3w = (uint8_t*)(base + TYPO_3_WRAP_RVA);
-    if (*t_t3w == 0x55 && g_api.hook(g_api.context, t_t3w, (void*)typo3_wrap_detour, &orig) == 0 && orig) {
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.typo3_wrap), (void*)typo3_wrap_detour, &orig) == 0 && orig) {
         g_orig_typo3_wrap = (Typo1WrapFn)orig;
         h_ok++;
     } else {
-        sb_log(1, "scoped-font: failed to hook typo3_wrap");
+        sb_log(1, "scoped-font v2.0.0: failed to hook typo3_wrap");
     }
 
-    if (g_gpui_ok) {
-        orig = NULL;
-        uint8_t* t_cmp = (uint8_t*)(base + COMPOSER_WRAPPER_RVA);
-        if (*t_cmp == 0x56 && g_api.hook(g_api.context, t_cmp, (void*)composer_wrapper_detour, &orig) == 0 && orig) {
-            g_orig_composer = (ComposerWrapperFn)orig;
-            h_ok++;
-        } else {
-            sb_log(1, "scoped-font: failed to hook composer_wrapper");
-        }
+    orig = NULL;
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.composer_wrapper), (void*)composer_wrapper_detour, &orig) == 0 && orig) {
+        g_orig_composer = (ComposerWrapperFn)orig;
+        h_ok++;
+    } else {
+        sb_log(1, "scoped-font v2.0.0: failed to hook composer_wrapper");
+    }
 
-        orig = NULL;
-        uint8_t* t_dt = (uint8_t*)(base + DIV_TYPOGRAPHY_RVA);
-        if (*t_dt == 0x55 && g_api.hook(g_api.context, t_dt, (void*)div_typography_detour, &orig) == 0 && orig) {
-            g_orig_div_typo = (DivTypographyFn)orig;
-            h_ok++;
-        } else {
-            sb_log(1, "scoped-font: failed to hook div_typography");
-        }
+    orig = NULL;
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.div_typography), (void*)div_typography_detour, &orig) == 0 && orig) {
+        g_orig_div_typo = (DivTypographyFn)orig;
+        h_ok++;
+    } else {
+        sb_log(1, "scoped-font v2.0.0: failed to hook div_typography");
+    }
 
+    orig = NULL;
+    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.mana_text_new), (void*)mana_text_new_detour, &orig) == 0 && orig) {
+        g_orig_mana_text = (ManaTextNewFn)orig;
+        h_ok++;
+    } else {
+        sb_log(1, "scoped-font v2.0.0: failed to hook mana_text_new");
+    }
+
+    if (g_scan.typo4_inner != 0) {
         orig = NULL;
-        uint8_t* t_mt = (uint8_t*)(base + MANA_TEXT_NEW_RVA);
-        if (*t_mt == 0x55 && g_api.hook(g_api.context, t_mt, (void*)mana_text_new_detour, &orig) == 0 && orig) {
-            g_orig_mana_text = (ManaTextNewFn)orig;
+        if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_scan.typo4_inner), (void*)typo4_inner_detour, &orig) == 0 && orig) {
+            g_orig_typo4 = (Typo2InnerFn)orig;
             h_ok++;
         } else {
-            sb_log(1, "scoped-font: failed to hook mana_text_new");
+            sb_log(1, "scoped-font v2.0.0: failed to hook typo4_inner (leyline voice)");
         }
     }
 
     if (h_ok == 0) return -3;
 
     InterlockedExchange(&g_live, 1);
-    char msg[128];
-    snprintf(msg, sizeof(msg), "scoped-font v1.1.0: ready (%d/8 hooks, gpui=%d)", h_ok, g_gpui_ok ? 1 : 0);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "scoped-font v2.0.0: ready (c=%s hooks=%d/%d)", tag, h_ok, h_total);
     sb_log(2, msg);
     return 0;
 }
@@ -888,9 +738,14 @@ __declspec(dllexport) void sf_set_config(const uint8_t* arg, size_t len, Sunbird
 __declspec(dllexport) void sf_status(const uint8_t* arg, size_t len, SunbirdReply reply, void* slot) {
     (void)arg; (void)len;
     ScopedFontCfg cfg = snapshot_cfg();
-    char out[256];
+    char tag[24];
+    AcquireSRWLockShared(&g_cfg_lock);
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
+    ReleaseSRWLockShared(&g_cfg_lock);
+    char out[288];
     snprintf(out, sizeof(out),
-             "v1.1.0 hooks=%d%d%d%d%d%d%d%d gpui=%d en=%d font='%s' msg=%ld(+%ld) hdr=%ld rep=%ld mem=%ld act=%ld vc=%ld fr=%ld cmp=%ld msz=%.0f",
+             "v2.0.0 c=%s hooks=%d%d%d%d%d%d%d%d%d gpui=%d en=%d font='%s' msg=%ld(+%ld) hdr=%ld rep=%ld mem=%ld act=%ld vc=%ld fr=%ld cmp=%ld msz=%.0f",
+             tag,
              g_orig_msg_body != NULL,
              g_orig_typo1 != NULL,
              g_orig_typo2 != NULL,
@@ -899,6 +754,7 @@ __declspec(dllexport) void sf_status(const uint8_t* arg, size_t len, SunbirdRepl
              g_orig_composer != NULL,
              g_orig_div_typo != NULL,
              g_orig_mana_text != NULL,
+             g_orig_typo4 != NULL,
              g_gpui_ok ? 1 : 0,
              cfg.enabled,
              cfg.font_ptr ? cfg.font_ptr : "",

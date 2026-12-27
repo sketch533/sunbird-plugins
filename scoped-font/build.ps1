@@ -40,8 +40,9 @@ if (-not $zig) {
 }
 if (-not $zig) { throw "zig.exe not found!" }
 
-$cPath   = Join-Path $projDir "scoped_font.c"
-$dllPath = Join-Path $projDir "scoped_font.dll"
+$cPath     = Join-Path $projDir "scoped_font.c"
+$dllPath   = Join-Path $projDir "scoped_font.dll"
+$commonDir = [IO.Path]::GetFullPath((Join-Path $projDir "..\common"))
 Remove-Item $dllPath -Force -ErrorAction SilentlyContinue
 
 $testExe = Join-Path $projDir "sf_test.exe"
@@ -50,7 +51,7 @@ Remove-Item $testExe, $testPdb -Force -ErrorAction SilentlyContinue
 
 Write-Host "Compiling and running scoped-font unit tests..." -ForegroundColor Cyan
 $ErrorActionPreference = "Continue"
-$testCcOut = & $zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra -DSF_UNIT_TEST -o $testExe $cPath 2>&1
+$testCcOut = & $zig cc -target x86_64-windows-gnu -O2 -Wall -Wextra "-I$commonDir" -DSF_UNIT_TEST -o $testExe $cPath 2>&1
 $testCcCode = $LASTEXITCODE
 $testRunOut = @()
 $testRunCode = -1
@@ -62,7 +63,7 @@ $ErrorActionPreference = "Stop"
 Remove-Item $testExe, $testPdb -Force -ErrorAction SilentlyContinue
 Write-Host "Compiling scoped_font.dll..." -ForegroundColor Cyan
 $ErrorActionPreference = "Continue"
-$ccOut = & $zig cc -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -o $dllPath $cPath 2>&1
+$ccOut = & $zig cc -target x86_64-windows-gnu -shared -O2 -Wall -Wextra "-I$commonDir" -o $dllPath $cPath 2>&1
 $ccCode = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 
