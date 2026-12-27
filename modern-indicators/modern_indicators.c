@@ -65,7 +65,6 @@ typedef void* (*LeyVuCollapsedFn)(void* a0, void* a1, void* a2, const void* ch_e
 typedef void* (*LeyVuHangoutFn)(void* a0, void* a1, void* a2, void* a3,
                                 uint64_t ch_id, uintptr_t s1, uintptr_t s2, uintptr_t s3);
 typedef void* (*LeyVuAudienceFn)(uint64_t ch_id, uint32_t count, void* theme);
-typedef void* (*LeyVisRowFn)(void* btn, uint64_t ch_id, uint8_t flag, void* arg3, void* theme);
 
 #define W_FULL 0x3F80000000000002ULL
 #define MAX_STATES 2048
@@ -134,6 +133,8 @@ typedef struct {
     size_t position;
     size_t corner_radii[4];
     size_t inset[4];
+    size_t padding[4];
+    bool has_padding;
     size_t size[2];
     size_t svg_style_box;
     size_t eid_ptr_off;
@@ -188,7 +189,6 @@ typedef struct {
     uintptr_t ley_vu_collapsed;
     uintptr_t ley_vu_hangout;
     uintptr_t ley_vu_audience;
-    uintptr_t ley_vis_row;
     LeyElNewFn ley_el_new;
     LeyElStyleMutFn ley_el_style_mut;
     LeyElChildFn ley_el_child;
@@ -249,7 +249,6 @@ static LeyVuRowFn g_orig_ley_vu_row = NULL;
 static LeyVuCollapsedFn g_orig_ley_vu_collapsed = NULL;
 static LeyVuHangoutFn g_orig_ley_vu_hangout = NULL;
 static LeyVuAudienceFn g_orig_ley_vu_audience = NULL;
-static LeyVisRowFn g_orig_ley_vis_row = NULL;
 
 static Config g_cfg;
 static IdState g_dm_states[MAX_STATES];
@@ -313,14 +312,14 @@ static uintptr_t rva_to_va(const SbModule* mod, uint32_t rva) {
 static bool load_locators_and_scan(void) {
     SbModule mod;
     if (!sb_mod_from_hmodule(GetModuleHandleW(NULL), &mod)) {
-        sb_log(0, "modern-indicators v3.0.1: PE parse failed");
+        sb_log(0, "modern-indicators v3.0.2: PE parse failed");
         return false;
     }
     g_gpui.mod_base = (uintptr_t)mod.base;
 
     SbLocators loc;
     if (!sb_loc_load_api(&g_api, &loc)) {
-        sb_log(0, "modern-indicators v3.0.1: locators.json load failed");
+        sb_log(0, "modern-indicators v3.0.2: locators.json load failed");
         return false;
     }
 
@@ -355,6 +354,7 @@ static bool load_locators_and_scan(void) {
             ok &= sb_json_get_u64(loc.buf, ss, se, "position", &v);       g_gpui.position = (size_t)v;
             ok &= sb_json_get_u64_arr(loc.buf, ss, se, "corner_radii", g_gpui.corner_radii, 4);
             ok &= sb_json_get_u64_arr(loc.buf, ss, se, "inset", g_gpui.inset, 4);
+            g_gpui.has_padding = sb_json_get_u64_arr(loc.buf, ss, se, "padding", g_gpui.padding, 4);
             ok &= sb_json_get_u64_arr(loc.buf, ss, se, "size", g_gpui.size, 2);
         } else ok = false;
     } else ok = false;
@@ -376,7 +376,7 @@ static bool load_locators_and_scan(void) {
 
     if (!ok) {
         sb_loc_free(&loc);
-        sb_log(0, "modern-indicators v3.0.1: required locators missing");
+        sb_log(0, "modern-indicators v3.0.2: required locators missing");
         return false;
     }
 
@@ -395,7 +395,7 @@ static bool load_locators_and_scan(void) {
         g_scan_cached = 0;
         if (!scanned) {
             sb_loc_free(&loc);
-            sb_log(0, "modern-indicators v3.0.1: dynamic anchor scan failed");
+            sb_log(0, "modern-indicators v3.0.2: dynamic anchor scan failed");
             return false;
         }
         int jlen = mi_scan_to_json(&scan, cache_buf, sizeof(cache_buf));
@@ -423,7 +423,6 @@ static bool load_locators_and_scan(void) {
     g_gpui.ley_vu_collapsed= rva_to_va(&mod, scan.ley_vu_collapsed);
     g_gpui.ley_vu_hangout  = rva_to_va(&mod, scan.ley_vu_hangout);
     g_gpui.ley_vu_audience = rva_to_va(&mod, scan.ley_vu_audience);
-    g_gpui.ley_vis_row     = rva_to_va(&mod, scan.ley_vis_row);
     g_gpui.ley_el_new      = (LeyElNewFn)rva_to_va(&mod, scan.ley_el_new);
     g_gpui.ley_el_style_mut= (LeyElStyleMutFn)rva_to_va(&mod, scan.ley_el_style_mut);
     g_gpui.ley_el_child    = (LeyElChildFn)rva_to_va(&mod, scan.ley_el_child);
@@ -484,6 +483,20 @@ static inline void st_put_u8(uint8_t* st, size_t off, uint8_t v) {
 static inline void st_put_u64(uint8_t* st, size_t off, uint64_t v) {
     if (off + 8 <= g_gpui.style_bytes) memcpy(st + off, &v, 8);
 }
+static inline void st_sub_px_clamped(uint8_t* st, size_t off, float delta) {
+    if (off + 8 > g_gpui.style_bytes) return;
+    uint64_t raw = 0;
+    memcpy(&raw, st + off, 8);
+    if ((raw & 0xFFFFFFFFULL) == 0) {
+        uint32_t bits = (uint32_t)(raw >> 32);
+        float cur = 0.0f;
+        memcpy(&cur, &bits, sizeof(cur));
+        if (cur > 0.0f) {
+            float next = (cur > delta) ? (cur - delta) : 0.0f;
+            st_put_u64(st, off, gpui_px(next));
+        }
+    }
+}
 static inline void st_solid_bg(uint8_t* st, size_t off, const float hsla[4]) {
     if (off + 0x48 <= g_gpui.style_bytes) {
         uint64_t tag = 0;
@@ -515,7 +528,7 @@ static void validate_element_id_offset(void) {
     uint8_t* inter = NULL;
     memcpy(&inter, (uint8_t*)&tmp + g_gpui.div_interactivity, sizeof(inter));
     if (!inter || inter[g_gpui.element_id] != 0xFF) {
-        sb_log(1, "modern-indicators v3.0.1: element_id validation failed, disabling inline IDs");
+        sb_log(1, "modern-indicators v3.0.2: element_id validation failed, disabling inline IDs");
         g_gpui.element_id = 0;
         g_gpui.eid_key_off = 0;
         g_gpui.eid_ptr_off = 0;
@@ -614,7 +627,7 @@ static void wrap_row_any(RawAnyElement* sret, uint8_t state, const Config* cfg, 
             st_put_u8(bst, g_gpui.position, 1);
             st_put_u64(bst, g_gpui.inset[0], gpui_px(0.0f));
             st_put_u64(bst, g_gpui.inset[2], gpui_px(0.0f));
-            st_put_u64(bst, g_gpui.inset[3], gpui_px(0.0f));
+            st_put_u64(bst, g_gpui.inset[3], gpui_px(1.0f));
             st_put_u64(bst, g_gpui.size[0], gpui_px(cfg->border_px));
             st_solid_bg(bst, g_gpui.background, border_hsla);
         }
@@ -929,7 +942,7 @@ static void* style_leyline_row_ex(void* row, uint8_t state, const Config* cfg,
                 st_put_u8(bst, g_gpui.position, 1);
                 st_put_u64(bst, g_gpui.inset[0], gpui_px(0.0f));
                 st_put_u64(bst, g_gpui.inset[2], gpui_px(0.0f));
-                st_put_u64(bst, g_gpui.inset[3], gpui_px(0.0f));
+                st_put_u64(bst, g_gpui.inset[3], gpui_px(1.0f));
                 st_put_u64(bst, g_gpui.size[0], gpui_px(cfg->border_px));
                 st_solid_bg(bst, g_gpui.background, border_hsla);
             }
@@ -960,6 +973,21 @@ static void* style_leyline_voice_subrow(void* row, uint64_t ch_id, bool force_w_
     uint8_t vu_state = (InterlockedCompareExchange(&g_native_voice_selected, 0, 0) != 0) ? 2 : 4;
     bool vu_force_hover = (InterlockedCompareExchange(&g_native_voice_hovered, 0, 0) != 0);
     row = style_leyline_row_ex(row, vu_state, &cfg_copy, false, vu_force_hover, force_w_full);
+    if (g_gpui.has_padding && g_gpui.ley_el_new && g_gpui.ley_el_child && g_gpui.ley_el_style_mut) {
+        uint8_t* rst = g_gpui.ley_el_style_mut(&row);
+        if (rst) {
+            st_sub_px_clamped(rst, g_gpui.padding[1], 8.0f);
+        }
+        void* outer = g_gpui.ley_el_new();
+        if (outer) {
+            uint8_t* ost = g_gpui.ley_el_style_mut(&outer);
+            if (ost) {
+                st_put_u64(ost, g_gpui.size[0], W_FULL);
+                st_put_u64(ost, g_gpui.padding[1], gpui_px(8.0f));
+            }
+            row = g_gpui.ley_el_child(outer, row);
+        }
+    }
     InterlockedIncrement64(&g_stat_vu_styled);
     return row;
 }
@@ -993,11 +1021,6 @@ static void* ley_vu_hangout_detour(void* a0, void* a1, void* a2, void* a3,
 
 static void* ley_vu_audience_detour(uint64_t ch_id, uint32_t count, void* theme) {
     void* row = g_orig_ley_vu_audience(ch_id, count, theme);
-    return style_leyline_voice_subrow(row, ch_id, true);
-}
-
-static void* ley_vis_row_detour(void* btn, uint64_t ch_id, uint8_t flag, void* arg3, void* theme) {
-    void* row = g_orig_ley_vis_row(btn, ch_id, flag, arg3, theme);
     return style_leyline_voice_subrow(row, ch_id, true);
 }
 
@@ -1471,13 +1494,6 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
             hooked++;
         }
     }
-    if (g_gpui.ley_vis_row) {
-        void* orig = NULL;
-        if (g_api.hook(g_api.context, (void*)g_gpui.ley_vis_row, (void*)ley_vis_row_detour, &orig) == 0 && orig) {
-            g_orig_ley_vis_row = (LeyVisRowFn)orig;
-            hooked++;
-        }
-    }
     if (hooked == 0) return -3;
     g_hooked_count = hooked;
 
@@ -1492,14 +1508,14 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     char msg[512];
     snprintf(msg, sizeof(msg),
-             "modern-indicators v3.0.1: ready (c=%s h=%d/17 ch=%d dm=%d vu=%d li=%d eb=%d drl=%d lih=%d up=%d lh=%d%d%d lvu=%d%d%d%d%d svg=%d eid=0x%zx sp=0x%zx)",
+             "modern-indicators v3.0.2: ready (c=%s h=%d/16 ch=%d dm=%d vu=%d li=%d eb=%d drl=%d lih=%d up=%d lh=%d%d%d lvu=%d%d%d%d svg=%d eid=0x%zx sp=0x%zx)",
              cache_tag, hooked,
              g_orig_ch != NULL, g_orig_dm != NULL, g_orig_vu != NULL,
              g_orig_li_render != NULL, g_orig_el_bg != NULL, g_orig_div_req_layout != NULL,
              g_orig_li_is_hovered != NULL, g_orig_unread_pill != NULL,
              g_orig_ley_ch != NULL, g_orig_ley_row_style != NULL, g_orig_ley_unread_pill != NULL,
              g_orig_ley_vu_row != NULL, g_orig_ley_vu_collapsed != NULL, g_orig_ley_vu_hangout != NULL,
-             g_orig_ley_vu_audience != NULL, g_orig_ley_vis_row != NULL,
+             g_orig_ley_vu_audience != NULL,
              g_orig_svg_into_any != NULL,
              g_gpui.element_id, g_gpui.svg_path_off);
     sb_log(2, msg);
@@ -1617,7 +1633,7 @@ __declspec(dllexport) void mi_status(const uint8_t* arg, size_t len, SunbirdRepl
     }
     char out[512];
     snprintf(out, sizeof(out),
-        "v3.0.1 c=%s h=%d/17 m:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld) l:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld,p=%lld) | vu=%lld dm=%lld svg=%lld drl=%lld pill=%lld | lh=%d%d%d lvu=%d%d%d%d%d jc=%zu v=%llu",
+        "v3.0.2 c=%s h=%d/16 m:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld) l:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld,p=%lld) | vu=%lld dm=%lld svg=%lld drl=%lld pill=%lld | lh=%d%d%d lvu=%d%d%d%d jc=%zu v=%llu",
         cache_tag, g_hooked_count,
         (long long)InterlockedCompareExchange64(&g_stat_ch_calls, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_ch_styled, 0, 0),
@@ -1639,7 +1655,7 @@ __declspec(dllexport) void mi_status(const uint8_t* arg, size_t len, SunbirdRepl
         (long long)InterlockedCompareExchange64(&g_stat_pill_stripped, 0, 0),
         g_orig_ley_ch != NULL, g_orig_ley_row_style != NULL, g_orig_ley_unread_pill != NULL,
         g_orig_ley_vu_row != NULL, g_orig_ley_vu_collapsed != NULL, g_orig_ley_vu_hangout != NULL,
-        g_orig_ley_vu_audience != NULL, g_orig_ley_vis_row != NULL,
+        g_orig_ley_vu_audience != NULL,
         jc,
         (unsigned long long)InterlockedCompareExchange64(&g_native_voice_id, 0, 0));
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
