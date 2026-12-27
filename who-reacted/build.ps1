@@ -1,5 +1,5 @@
 param(
-    [string]$NativeUrl = "https://local.sunbird/who-reacted.dll",
+    [string]$NativeUrl = "https://local.sunbird/custom-who-reacted.dll",
     [string]$OutDir = "",
     [switch]$NoDeploy
 )
@@ -72,8 +72,8 @@ $jsCode = $tpl.Replace("__SHA256__", $sha256).Replace("__NATIVE_URL__", $NativeU
 
 if ($OutDir) {
     New-Item -ItemType Directory -Force $OutDir | Out-Null
-    $outDll = Join-Path $OutDir "who-reacted-windows-x86_64.dll"
-    $outJs  = Join-Path $OutDir "who-reacted.js"
+    $outDll = Join-Path $OutDir "custom-who-reacted-windows-x86_64.dll"
+    $outJs  = Join-Path $OutDir "custom-who-reacted.js"
     Copy-Item $dllPath $outDll -Force
     [IO.File]::WriteAllText($outJs, $jsCode, [Text.UTF8Encoding]::new($false))
 }
@@ -85,7 +85,7 @@ if (-not $NoDeploy) {
         Copy-Item $dllPath $destDll -Force
     }
     $jsLocal = Join-Path $projDir "who-reacted.js"
-    $jsDest  = Join-Path $pluginDir "who-reacted.js"
+    $jsDest  = Join-Path $pluginDir "custom-who-reacted.js"
     [IO.File]::WriteAllText($jsLocal, $jsCode, [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText($jsDest, $jsCode, [Text.UTF8Encoding]::new($false))
     Write-Host "`nBuilt and deployed who-reacted!" -ForegroundColor Green

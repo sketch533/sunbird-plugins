@@ -9,10 +9,10 @@
     { "name": "direct-file-download", "dir": "direct-file-download", "kind": "native", "wave": 1, "publish": true },
     { "name": "member-count-bar", "dir": "member-count-bar", "kind": "native", "wave": 1, "publish": true },
     { "name": "whos-watching", "dir": "whos-watching", "kind": "native", "wave": 1, "publish": true },
-    { "name": "who-reacted", "dir": "who-reacted", "kind": "native", "wave": 1, "publish": true },
+    { "name": "custom-who-reacted", "dir": "who-reacted", "kind": "native", "wave": 1, "publish": true },
     { "name": "drag-favorite-gifs", "dir": "drag-favorite-gifs", "kind": "native", "wave": 2, "publish": true },
-    { "name": "image-zoom", "dir": "image-zoom", "kind": "native", "wave": 2, "publish": true },
-    { "name": "mention-avatars", "dir": "mention-avatars", "kind": "native", "wave": 2, "publish": true },
+    { "name": "custom-image-zoom", "dir": "image-zoom", "kind": "native", "wave": 2, "publish": true },
+    { "name": "custom-mention-avatars", "dir": "mention-avatars", "kind": "native", "wave": 2, "publish": true },
     { "name": "scoped-font", "dir": "scoped-font", "kind": "native", "wave": 3, "publish": true },
     { "name": "modern-indicators", "dir": "modern-indicators", "kind": "native", "wave": 3, "publish": true },
     { "name": "gif-switcher", "dir": "gif-switcher", "kind": "native", "wave": 3, "publish": true }

@@ -1,5 +1,5 @@
 param(
-    [string]$NativeUrl = "https://local.sunbird/mention-avatars.dll",
+    [string]$NativeUrl = "https://local.sunbird/custom-mention-avatars.dll",
     [string]$OutDir = "",
     [switch]$NoDeploy
 )
@@ -72,8 +72,8 @@ $jsCode = $tpl.Replace("__SHA256__", $sha256).Replace("__NATIVE_URL__", $NativeU
 
 if ($OutDir) {
     New-Item -ItemType Directory -Force $OutDir | Out-Null
-    $outDll = Join-Path $OutDir "mention-avatars-windows-x86_64.dll"
-    $outJs  = Join-Path $OutDir "mention-avatars.js"
+    $outDll = Join-Path $OutDir "custom-mention-avatars-windows-x86_64.dll"
+    $outJs  = Join-Path $OutDir "custom-mention-avatars.js"
     Copy-Item $dllPath $outDll -Force
     [IO.File]::WriteAllText($outJs, $jsCode, [Text.UTF8Encoding]::new($false))
 }
@@ -85,7 +85,7 @@ if (-not $NoDeploy) {
         Copy-Item $dllPath $destDll -Force
     }
     $jsLocal = Join-Path $projDir "mention-avatars.js"
-    $jsDest  = Join-Path $pluginDir "mention-avatars.js"
+    $jsDest  = Join-Path $pluginDir "custom-mention-avatars.js"
     [IO.File]::WriteAllText($jsLocal, $jsCode, [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText($jsDest, $jsCode, [Text.UTF8Encoding]::new($false))
     Write-Host "`nBuilt and deployed mention-avatars!" -ForegroundColor Green
