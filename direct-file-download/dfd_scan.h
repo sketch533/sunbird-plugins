@@ -1,0 +1,87 @@
+#ifndef DFD_SCAN_H
+#define DFD_SCAN_H
+
+#include "sb_scan.h"
+
+#define DFD_SCAN_VER  1u
+#define DFD_CACHE_KEY "dfd_scan_v1"
+
+typedef struct DfdScan {
+    uint32_t ver;
+    uint32_t tds;
+    uint32_t img_size;
+    uint32_t open_url_inner;
+} DfdScan;
+
+static inline bool dfd_scan_valid(const SbModule* mod, const DfdScan* s) {
+    if (!mod || !s) return false;
+    if (s->ver != DFD_SCAN_VER) return false;
+    if (s->tds != mod->timestamp || s->img_size != mod->size_of_image) return false;
+    if (!sb_in_text(mod, s->open_url_inner)) return false;
+    return true;
+}
+
+static inline bool dfd_scan_exe(const SbModule* mod, DfdScan* out) {
+    memset(out, 0, sizeof(*out));
+    if (!mod || !sb_sec_has(&mod->text) || !sb_sec_has(&mod->rdata) || mod->pdata_count == 0) {
+        return false;
+    }
+
+    static const uint8_t anchor[15] = {
+        0x0D, 'O','p','e','n','i','n','g',' ','u','r','l',':',' ', 0xC0
+    };
+    uint32_t str_rvas[8];
+    size_t ns = sb_find_bytes_in_sec(mod, &mod->rdata, anchor, sizeof(anchor), str_rvas, 8);
+    if (ns == 0) return false;
+
+    SbXref xrefs[16];
+    size_t nx = sb_find_lea_xrefs(mod, str_rvas, ns, xrefs, 16);
+    if (nx == 0) return false;
+
+    static const uint8_t pat_call_ind[2] = { 0xFF, 0x15 };
+    static const uint8_t pat_url_ptr[4]  = { 0x48, 0x8B, 0x4E, 0x08 };
+    static const uint8_t pat_url_len[4]  = { 0x48, 0x8B, 0x56, 0x10 };
+
+    uint32_t found = 0;
+    for (size_t i = 0; i < nx; i++) {
+        uint32_t fb = xrefs[i].fn_beg;
+        uint32_t fe = xrefs[i].fn_end;
+        if (fb == 0 || fe <= fb) continue;
+        uint32_t sz = fe - fb;
+        if (sz < 0x120u || sz > 0x600u) continue;
+        uint32_t hit = 0;
+        if (!sb_find_pattern(mod, fb, fe, pat_call_ind, NULL, sizeof(pat_call_ind), &hit)) continue;
+        if (!sb_find_pattern(mod, fb, fe, pat_url_ptr, NULL, sizeof(pat_url_ptr), &hit) &&
+            !sb_find_pattern(mod, fb, fe, pat_url_len, NULL, sizeof(pat_url_len), &hit)) continue;
+        if (found != 0 && found != fb) return false;
+        found = fb;
+    }
+    if (found == 0) return false;
+
+    out->ver = DFD_SCAN_VER;
+    out->tds = mod->timestamp;
+    out->img_size = mod->size_of_image;
+    out->open_url_inner = found;
+    return dfd_scan_valid(mod, out);
+}
+
+static inline int dfd_scan_to_json(const DfdScan* s, char* buf, size_t cap) {
+    if (!s || !buf || cap < 64u) return 0;
+    int n = snprintf(buf, cap,
+        "{\"ver\":%u,\"tds\":%u,\"img_size\":%u,\"open_url_inner\":%u}",
+        s->ver, s->tds, s->img_size, s->open_url_inner);
+    return (n > 0 && (size_t)n < cap) ? n : 0;
+}
+
+static inline bool dfd_scan_from_json(const char* s, size_t len, const SbModule* mod, DfdScan* out) {
+    memset(out, 0, sizeof(*out));
+    if (!s || len == 0 || !mod) return false;
+    uint64_t v = 0;
+    if (!sb_json_get_u64(s, 0, len, "ver", &v)) return false; out->ver = (uint32_t)v;
+    if (!sb_json_get_u64(s, 0, len, "tds", &v)) return false; out->tds = (uint32_t)v;
+    if (!sb_json_get_u64(s, 0, len, "img_size", &v)) return false; out->img_size = (uint32_t)v;
+    if (!sb_json_get_u64(s, 0, len, "open_url_inner", &v)) return false; out->open_url_inner = (uint32_t)v;
+    return dfd_scan_valid(mod, out);
+}
+
+#endif /* DFD_SCAN_H */

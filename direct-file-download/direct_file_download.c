@@ -254,7 +254,9 @@ int main(void) {
 
 /* ---------------- Sunbird Native ABI & Plugin Implementation ---------------- */
 
-#define OPEN_URL_INNER_RVA 0x0E7DAB00u
+#include "../common/sb_scan.h"
+#include "dfd_scan.h"
+
 #define MAX_DOWNLOAD_BYTES (512ULL * 1024ULL * 1024ULL)
 #define EVENT_RING_CAP 32
 #define EVENT_STR_CAP 260
@@ -270,26 +272,6 @@ static const GUID kFOLDERID_Downloads = {
     0x374DE290, 0x123F, 0x4565, { 0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B }
 };
 
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
-
 typedef struct RustString {
     size_t cap;
     const char* ptr;
@@ -301,6 +283,8 @@ typedef void* (*OpenUrlInnerFn)(const RustString* url);
 static SunbirdApi g_api;
 static OpenUrlInnerFn g_orig_open_url = NULL;
 static volatile LONG g_live = 0;
+static DfdScan g_scan;
+static char g_cache_tag[24] = "none";
 
 static SRWLOCK g_cfg_lock = SRWLOCK_INIT;
 static int g_cfg_enabled = 1;
@@ -647,21 +631,57 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (!api || api->version < 1 || !api->hook) return -1;
     g_api = *api;
 
-    uint8_t* base = (uint8_t*)GetModuleHandleW(NULL);
-    if (!base) {
-        sb_log(0, "direct-file-download: GetModuleHandleW(NULL) failed");
+    HMODULE h_exe = GetModuleHandleW(NULL);
+    SbModule mod;
+    if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
+        sb_log(0, "direct-file-download v2.0.0: failed to parse Discord.exe PE");
         return -2;
     }
 
-    void* target = (void*)(base + OPEN_URL_INNER_RVA);
+    char cbuf[512];
+    size_t clen = 0;
+    bool ok = false;
+    char tag[24];
+    if (sb_cache_get(&g_api, DFD_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        dfd_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        DWORD t0 = GetTickCount();
+        ok = dfd_scan_exe(&mod, &g_scan);
+        DWORD dt = GetTickCount() - t0;
+        if (ok) {
+            snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+            if (dfd_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, DFD_CACHE_KEY, cbuf);
+            }
+        } else {
+            snprintf(tag, sizeof(tag), "fail");
+        }
+    }
+    AcquireSRWLockExclusive(&g_cfg_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_cfg_lock);
+
+    if (!ok) {
+        sb_log(0, "direct-file-download v2.0.0: Discord.exe scan failed");
+        return -3;
+    }
+
+    void* target = (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.open_url_inner);
     void* orig = NULL;
     if (g_api.hook(g_api.context, target, (void*)open_url_inner_detour, &orig) != 0 || !orig) {
-        sb_log(0, "direct-file-download: failed to hook open_url_inner");
-        return -3;
+        sb_log(0, "direct-file-download v2.0.0: failed to hook open_url_inner");
+        return -4;
     }
     g_orig_open_url = (OpenUrlInnerFn)orig;
     InterlockedExchange(&g_live, 1);
-    sb_log(2, "direct-file-download v1.0.0: ready (Discord open_url_inner hooked)");
+
+    char msg[128];
+    snprintf(msg, sizeof(msg),
+             "direct-file-download v2.0.0: ready (c=%s, open_url_inner=0x%08X)",
+             tag, g_scan.open_url_inner);
+    sb_log(2, msg);
     return 0;
 }
 
@@ -770,6 +790,8 @@ __declspec(dllexport) void dfd_status(const uint8_t* arg, size_t len, SunbirdRep
     int en = g_cfg_enabled;
     int all = g_cfg_all_cdn;
     int fb = g_cfg_fallback;
+    char tag[24];
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
     ReleaseSRWLockShared(&g_cfg_lock);
 
     AcquireSRWLockShared(&g_ev_lock);
@@ -783,8 +805,8 @@ __declspec(dllexport) void dfd_status(const uint8_t* arg, size_t len, SunbirdRep
 
     char out[320];
     snprintf(out, sizeof(out),
-             "v1.0.0 hook=%d en=%d allCdn=%d fb=%d ok=%ld err=%ld pend=%ld | %s",
-             g_orig_open_url != NULL, en, all, fb, okc, errc, pend, diag);
+             "v2.0.0 c=%s hook=%d en=%d allCdn=%d fb=%d ok=%ld err=%ld pend=%ld | %s",
+             tag, g_orig_open_url != NULL, en, all, fb, okc, errc, pend, diag);
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
 }
 

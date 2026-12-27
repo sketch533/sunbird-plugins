@@ -65,7 +65,8 @@ Remove-Item $dllPath -Force -ErrorAction SilentlyContinue
 
 Write-Host "Compiling modern_indicators.dll..." -ForegroundColor Cyan
 $ErrorActionPreference = "Continue"
-$ccOut = & $zig cc -shared -O2 -target x86_64-windows-gnu "-DCH_RET_KIND=$chRetKindVal" "-DDM_RET_KIND=$dmRetKindVal" $cPath -o $dllPath 2>&1
+$commonDir = [IO.Path]::GetFullPath((Join-Path $projDir "..\common"))
+$ccOut = & $zig cc -shared -O2 -Wall -Wextra -target x86_64-windows-gnu -I $commonDir "-DCH_RET_KIND=$chRetKindVal" "-DDM_RET_KIND=$dmRetKindVal" $cPath -o $dllPath 2>&1
 $ccCode = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 

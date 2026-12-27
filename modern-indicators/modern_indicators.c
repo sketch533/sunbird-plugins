@@ -1,35 +1,6 @@
-﻿#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+﻿#include "../common/sb_scan.h"
+#include "mi_scan.h"
 #include <math.h>
-
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
 
 typedef struct __attribute__((aligned(16))) { uint8_t b[256]; } RawDiv;
 typedef struct __attribute__((aligned(8)))  { uint8_t b[32];  } RawAnyElement;
@@ -46,7 +17,6 @@ typedef struct __attribute__((aligned(8))) {
 
 typedef void* (*DivNewFn)(RawDiv* out, const void* caller_loc);
 typedef void* (*DivMutFn)(RawDiv* out, RawDiv* div);
-typedef void* (*DivIdFn)(RawDiv* out, RawDiv* div, const RawElementId* id);
 typedef uint8_t* (*DivStyleMutFn)(RawDiv* div);
 typedef void* (*DivChildDivFn)(RawDiv* out, RawDiv* parent, RawDiv* child);
 typedef void* (*DivIntoAnyFn)(RawAnyElement* sret, RawDiv* div);
@@ -87,58 +57,21 @@ typedef uint8_t* (*LeyElStyleMutFn)(void** el_slot);
 typedef void* (*LeyElMakeMutFn)(void** el_slot);
 typedef void* (*LeyElChildFn)(void* parent_el, void* child_el);
 typedef void  (*LeyElSetHoverFn)(void* el_inner, const void* style_refinement);
+typedef void* (*LeyVuRowFn)(void* a0, void* a1, void* a2, void* a3,
+                            uintptr_t s0, const void* ch_entry, uintptr_t user_idx,
+                            uintptr_t s3, uintptr_t s4, uintptr_t s5, uintptr_t s6, uintptr_t s7);
+typedef void* (*LeyVuCollapsedFn)(void* a0, void* a1, void* a2, const void* ch_entry,
+                                  uintptr_t s0, uintptr_t s1);
+typedef void* (*LeyVuHangoutFn)(void* a0, void* a1, void* a2, void* a3,
+                                uint64_t ch_id, uintptr_t s1, uintptr_t s2, uintptr_t s3);
+typedef void* (*LeyVuAudienceFn)(uint64_t ch_id, uint32_t count, void* theme);
+typedef void* (*LeyVisRowFn)(void* btn, uint64_t ch_id, uint8_t flag, void* arg3, void* theme);
 
 #define W_FULL 0x3F80000000000002ULL
 #define MAX_STATES 2048
 #define MAX_CH_CACHE 512
 #define MIN_SNOWFLAKE (1ULL << 40)
-
-#define CH_ROW_RVA                 0x04614363ULL
-#define DIV_ID_RVA                 0x0A5B4230ULL
-#define VU_ROW_RVA                 0x05D9D390ULL
-#define LISTITEM_RENDER_RVA        0x096EDF60ULL
-#define LEYLINE_EL_BG_RVA          0x09A50A60ULL
-#define SVG_INTO_ANY_CORE_RVA      0x0A1E1E50ULL
-#define LI_IS_HOVERED_RVA          0x0A41BF90ULL
-#define UNREAD_PILL_RVA            0x0A4664A0ULL
-#define UNREAD_PILL_CH_RET_RVA     0x04618EE0ULL
-#define UNREAD_PILL_HELPER_RET_RVA 0x04525B84ULL
-#define DIV_REQ_LAYOUT_RVA         0x0A6B8040ULL
-
-#define LISTITEM_ID_OFF       0xE8
-#define SVG_PATH_OFF          0x508
-#define DRAWABLE_DIV_OFF      0x88
-
-#define CH_ID_OFF       0xD8
-#define CH_MENTION_OFF  0xE8
-#define CH_TYPE_OFF     0xFC
-#define CH_UNREAD_OFF   0xFF
-#define CH_MUTED_OFF    0x103
-#define CH_CTX_OFF      0x1C8
-#define CH_SELECTED_OFF 0x1D0
-
-#define VU_CH_ID_OFF    0x90
-#define DM_CH_ID_OFF    0x58
-#define DM_SELECTED_OFF 0x1C8
-
-#define LEYLINE_CH_ROW_RVA           0x045D7249ULL
-#define LEYLINE_ROW_STYLE_RVA        0x045F252DULL
-#define LEYLINE_UNREAD_PILL_RVA      0x1023F666ULL
-#define LEYLINE_UP_CH_RET_RVA        0x045D8F0BULL
-#define LEYLINE_UP_ALT_RET_RVA       0x045EAE61ULL
-#define LEYLINE_EL_NEW_RVA           0x096143B0ULL
-#define LEYLINE_EL_STYLE_MUT_RVA     0x07DDD824ULL
-#define LEYLINE_EL_CHILD_RVA         0x07CE01C6ULL
-#define LEYLINE_EL_MAKE_MUT_RVA      0x09698010ULL
-#define LEYLINE_EL_SET_HOVER_RVA     0x0942B3A0ULL
-
-#define LEY_CH_ID_OFF        0xC8
-#define LEY_CH_MENTION_OFF   0xE8
-#define LEY_CH_TYPE_OFF      0xEC
-#define LEY_CH_UNREAD_OFF    0xF2
-#define LEY_CH_MUTED_OFF     0xF4
-#define LEY_CH_SELECTED_OFF  0xF6
-#define LEY_CH_CONNECTED_OFF 0xFF
+#define SIDEBAR_BG_RGB 0x030304U
 
 static inline uint64_t gpui_px(float px) {
     uint32_t bits = 0;
@@ -159,8 +92,6 @@ static uint32_t preblend_rgb(uint32_t fg, float alpha, uint32_t bg) {
     if (b > 255) b = 255;
     return (r << 16) | (g << 8) | b;
 }
-
-#define SIDEBAR_BG_RGB 0x030304U
 
 static void rgb_to_hsla(uint32_t rgb, float alpha, float out[4]) {
     float r = ((rgb >> 16) & 0xFF) / 255.0f;
@@ -188,7 +119,6 @@ typedef struct {
     DivNewFn div_new;
     DivMutFn div_flex;
     DivMutFn div_flex_col;
-    DivIdFn div_id;
     DivStyleMutFn div_style_mut;
     DivChildDivFn div_child_div;
     DivIntoAnyFn div_into_any;
@@ -196,6 +126,7 @@ typedef struct {
     AllocOrOomFn alloc_or_oom;
     size_t div_children;
     size_t div_interactivity;
+    size_t element_id;
     size_t hover_slot;
     size_t style_bytes;
     size_t text_color;
@@ -208,6 +139,37 @@ typedef struct {
     size_t eid_ptr_off;
     size_t eid_len_off;
     size_t eid_key_off;
+
+    size_t svg_path_off;
+    size_t drawable_div_off;
+    size_t listitem_id_off;
+    size_t vu_ch_id_off;
+    size_t dm_ch_id_off;
+    size_t dm_selected_off;
+    size_t ch_id_off;
+    size_t ch_mention_off;
+    size_t ch_type_off;
+    size_t ch_unread_off;
+    size_t ch_muted_off;
+    size_t ch_ctx_off;
+    size_t ch_selected_off;
+    size_t ley_ch_id_off;
+    size_t ley_ch_mention_off;
+    size_t ley_ch_type_off;
+    size_t ley_ch_unread_off;
+    size_t ley_ch_muted_off;
+    size_t ley_ch_selected_off;
+    size_t ley_ch_connected_off;
+
+    uint32_t ch_fn_beg;
+    uint32_t ch_fn_end;
+    uint32_t up_helper_beg;
+    uint32_t up_helper_end;
+    uint32_t ley_ch_beg;
+    uint32_t ley_ch_end;
+    uint32_t ley_up_alt_beg;
+    uint32_t ley_up_alt_end;
+
     uintptr_t mod_base;
     uintptr_t svg_into_any;
     uintptr_t ch_func;
@@ -222,6 +184,11 @@ typedef struct {
     uintptr_t ley_ch_func;
     uintptr_t ley_row_style;
     uintptr_t ley_unread_pill;
+    uintptr_t ley_vu_row;
+    uintptr_t ley_vu_collapsed;
+    uintptr_t ley_vu_hangout;
+    uintptr_t ley_vu_audience;
+    uintptr_t ley_vis_row;
     LeyElNewFn ley_el_new;
     LeyElStyleMutFn ley_el_style_mut;
     LeyElChildFn ley_el_child;
@@ -262,6 +229,9 @@ static SunbirdApi g_api;
 static GpuiSyms g_gpui;
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static volatile LONG g_live = 0;
+static int g_scan_cached = 0;
+static unsigned long long g_scan_ms = 0;
+static int g_hooked_count = 0;
 
 static RowRenderFn g_orig_ch = NULL;
 static RowRenderFn g_orig_dm = NULL;
@@ -275,6 +245,11 @@ static UnreadPillFn g_orig_unread_pill = NULL;
 static LeyChRowFn g_orig_ley_ch = NULL;
 static LeyRowStyleFn g_orig_ley_row_style = NULL;
 static LeyUnreadPillFn g_orig_ley_unread_pill = NULL;
+static LeyVuRowFn g_orig_ley_vu_row = NULL;
+static LeyVuCollapsedFn g_orig_ley_vu_collapsed = NULL;
+static LeyVuHangoutFn g_orig_ley_vu_hangout = NULL;
+static LeyVuAudienceFn g_orig_ley_vu_audience = NULL;
+static LeyVisRowFn g_orig_ley_vis_row = NULL;
 
 static Config g_cfg;
 static IdState g_dm_states[MAX_STATES];
@@ -330,349 +305,169 @@ static void sb_log(uint32_t level, const char* msg) {
     }
 }
 
-typedef struct { char buf[2048]; size_t len; } StrSlot;
-static void reply_str(void* slot, const uint8_t* bytes, size_t len) {
-    StrSlot* s = (StrSlot*)slot;
-    size_t n = len < sizeof(s->buf) - 1 ? len : sizeof(s->buf) - 1;
-    memcpy(s->buf, bytes, n);
-    s->buf[n] = '\0';
-    s->len = n;
+static uintptr_t rva_to_va(const SbModule* mod, uint32_t rva) {
+    if (!rva || rva >= mod->size_of_image) return 0;
+    return (uintptr_t)mod->base + (uintptr_t)rva;
 }
 
-static size_t skip_ws(const char* s, size_t p, size_t end) {
-    while (p < end && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) p++;
-    return p;
-}
-static size_t skip_str(const char* s, size_t p, size_t end) {
-    if (p >= end || s[p] != '"') return p;
-    p++;
-    while (p < end) {
-        if (s[p] == '\\' && p + 1 < end) { p += 2; continue; }
-        if (s[p] == '"') return p + 1;
-        p++;
+static bool load_locators_and_scan(void) {
+    SbModule mod;
+    if (!sb_mod_from_hmodule(GetModuleHandleW(NULL), &mod)) {
+        sb_log(0, "modern-indicators v3.0.1: PE parse failed");
+        return false;
     }
-    return end;
-}
-static size_t skip_value(const char* s, size_t p, size_t end) {
-    p = skip_ws(s, p, end);
-    if (p >= end) return end;
-    if (s[p] == '"') return skip_str(s, p, end);
-    if (s[p] == '{' || s[p] == '[') {
-        int d = 0;
-        while (p < end) {
-            if (s[p] == '"') { p = skip_str(s, p, end); continue; }
-            if (s[p] == '{' || s[p] == '[') d++;
-            else if (s[p] == '}' || s[p] == ']') { d--; if (d == 0) return p + 1; }
-            p++;
-        }
-        return end;
+    g_gpui.mod_base = (uintptr_t)mod.base;
+
+    SbLocators loc;
+    if (!sb_loc_load_api(&g_api, &loc)) {
+        sb_log(0, "modern-indicators v3.0.1: locators.json load failed");
+        return false;
     }
-    while (p < end && s[p] != ',' && s[p] != '}' && s[p] != ']' && s[p] != ' ' && s[p] != '\r' && s[p] != '\n' && s[p] != '\t') p++;
-    return p;
-}
-static bool json_find_field(const char* s, size_t obj_s, size_t obj_e, const char* key, size_t* vs, size_t* ve) {
-    size_t klen = strlen(key);
-    size_t p = skip_ws(s, obj_s, obj_e);
-    if (p >= obj_e || s[p] != '{') return false;
-    p++;
-    while (p < obj_e) {
-        p = skip_ws(s, p, obj_e);
-        if (p >= obj_e || s[p] == '}') return false;
-        if (s[p] == ',') { p++; continue; }
-        if (s[p] != '"') return false;
-        size_t ks = p + 1;
-        size_t ke_q = skip_str(s, p, obj_e);
-        if (ke_q <= ks) return false;
-        size_t ke = ke_q - 1;
-        p = skip_ws(s, ke_q, obj_e);
-        if (p >= obj_e || s[p] != ':') return false;
-        p = skip_ws(s, p + 1, obj_e);
-        size_t val_s = p;
-        size_t val_e = skip_value(s, p, obj_e);
-        if (ke - ks == klen && memcmp(s + ks, key, klen) == 0) {
-            *vs = val_s; *ve = val_e; return true;
-        }
-        p = val_e;
-    }
-    return false;
-}
-static bool json_get_u64(const char* s, size_t os, size_t oe, const char* key, uint64_t* out) {
-    size_t vs, ve;
-    if (!json_find_field(s, os, oe, key, &vs, &ve)) return false;
-    if (vs >= ve || s[vs] < '0' || s[vs] > '9') return false;
-    char tmp[32];
-    size_t n = ve - vs;
-    if (n >= sizeof(tmp)) return false;
-    memcpy(tmp, s + vs, n); tmp[n] = '\0';
-    *out = strtoull(tmp, NULL, 10);
-    return true;
-}
-static bool json_get_u64_arr(const char* s, size_t os, size_t oe, const char* key, size_t* out, int count) {
-    size_t vs, ve;
-    if (!json_find_field(s, os, oe, key, &vs, &ve)) return false;
-    if (vs >= ve || s[vs] != '[') return false;
-    size_t p = vs + 1;
-    for (int i = 0; i < count; i++) {
-        p = skip_ws(s, p, ve);
-        if (p >= ve || s[p] < '0' || s[p] > '9') return false;
-        char* ep = NULL;
-        out[i] = (size_t)strtoull(s + p, &ep, 10);
-        p = (size_t)(ep - s);
-        p = skip_ws(s, p, ve);
-        if (i + 1 < count) {
-            if (p >= ve || s[p] != ',') return false;
-            p++;
-        }
-    }
-    return true;
-}
 
-static bool load_locators(void) {
-    StrSlot home = {0};
-    if (g_api.query(g_api.context, (const uint8_t*)"home", 4, reply_str, &home) != 0 || home.len == 0) return false;
-    char path_utf8[2100];
-    snprintf(path_utf8, sizeof(path_utf8), "%s\\locators.json", home.buf);
-    wchar_t path_w[2100];
-    if (MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, path_w, 2100) <= 0) return false;
-
-    HANDLE hf = CreateFileW(path_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hf == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER fsz;
-    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > 8 * 1024 * 1024) { CloseHandle(hf); return false; }
-    size_t len = (size_t)fsz.QuadPart;
-    char* buf = (char*)malloc(len + 1);
-    if (!buf) { CloseHandle(hf); return false; }
-    DWORD rd = 0;
-    bool ok_read = ReadFile(hf, buf, (DWORD)len, &rd, NULL) && rd == len;
-    CloseHandle(hf);
-    if (!ok_read) { free(buf); return false; }
-    buf[len] = '\0';
-
-    uintptr_t mod = (uintptr_t)GetModuleHandleW(NULL);
-    g_gpui.mod_base = mod;
-    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)mod;
-    IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)(mod + dos->e_lfanew);
-    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    uintptr_t cur_base = mod + sec->VirtualAddress;
-    uintptr_t img_end = mod + nt->OptionalHeader.SizeOfImage;
-
-    uint64_t saved_base = 0;
-    if (!json_get_u64(buf, 0, len, "base", &saved_base) || saved_base == 0) { free(buf); return false; }
-    size_t res_s = 0, res_e = len;
-    if (!json_find_field(buf, 0, len, "results", &res_s, &res_e)) { res_s = 0; res_e = len; }
-
-    #define REBASE(val) ((uintptr_t)(cur_base + ((uint64_t)(val) - saved_base)))
-    #define IN_IMG(ptr) ((ptr) >= mod && (ptr) < img_end)
-
-    size_t s1, e1, ok_s, ok_e;
+    size_t ok_s = 0, ok_e = 0;
+    uint32_t rva = 0;
     uint64_t v = 0;
     bool ok = true;
 
-    if (json_find_field(buf, res_s, res_e, "locate::gpui::gpui", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e)) {
-        ok &= json_get_u64(buf, ok_s, ok_e, "caller_loc", &v);     g_gpui.caller_loc    = (const void*)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_new", &v);        g_gpui.div_new       = (DivNewFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_flex", &v);       g_gpui.div_flex      = (DivMutFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_flex_col", &v);   g_gpui.div_flex_col  = (DivMutFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_style_mut", &v);  g_gpui.div_style_mut = (DivStyleMutFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_child_div", &v);  g_gpui.div_child_div = (DivChildDivFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_into_any", &v);   g_gpui.div_into_any  = (DivIntoAnyFn)REBASE(v);
-        ok &= json_get_u64(buf, ok_s, ok_e, "div_push_any", &v);   g_gpui.div_push_any  = (DivPushAnyFn)REBASE(v);
-        if (json_get_u64(buf, ok_s, ok_e, "alloc_or_oom", &v)) {
-            uintptr_t a = REBASE(v);
-            if (IN_IMG(a)) g_gpui.alloc_or_oom = (AllocOrOomFn)a;
+    if (sb_loc_get_ok(&loc, "locate::gpui::gpui", &ok_s, &ok_e)) {
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "caller_loc", &rva);    g_gpui.caller_loc    = (const void*)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_new", &rva);       g_gpui.div_new       = (DivNewFn)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_flex", &rva);      g_gpui.div_flex      = (DivMutFn)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_flex_col", &rva);  g_gpui.div_flex_col  = (DivMutFn)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_style_mut", &rva); g_gpui.div_style_mut = (DivStyleMutFn)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_child_div", &rva); g_gpui.div_child_div = (DivChildDivFn)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_into_any", &rva);  g_gpui.div_into_any  = (DivIntoAnyFn)rva_to_va(&mod, rva);
+        ok &= sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "div_push_any", &rva);  g_gpui.div_push_any  = (DivPushAnyFn)rva_to_va(&mod, rva);
+        if (sb_loc_get_rva(&loc, &mod, "locate::gpui::gpui", "alloc_or_oom", &rva)) {
+            g_gpui.alloc_or_oom = (AllocOrOomFn)rva_to_va(&mod, rva);
         }
     } else ok = false;
 
-    if (ok && json_find_field(buf, res_s, res_e, "gpui_layout::gpui_layouts", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e)) {
-        size_t ds, de, ss, se;
-        if (json_find_field(buf, ok_s, ok_e, "div", &ds, &de) &&
-            json_find_field(buf, ok_s, ok_e, "style", &ss, &se)) {
-            ok &= json_get_u64(buf, ds, de, "children", &v);       g_gpui.div_children = (size_t)v;
-            ok &= json_get_u64(buf, ds, de, "interactivity", &v);  g_gpui.div_interactivity = (size_t)v;
-            ok &= json_get_u64(buf, ss, se, "bytes", &v);          g_gpui.style_bytes  = (size_t)v;
-            ok &= json_get_u64(buf, ss, se, "text_color", &v);     g_gpui.text_color   = (size_t)v;
-            ok &= json_get_u64(buf, ss, se, "background", &v);     g_gpui.background   = (size_t)v;
-            ok &= json_get_u64(buf, ss, se, "position", &v);       g_gpui.position     = (size_t)v;
-            ok &= json_get_u64_arr(buf, ss, se, "corner_radii", g_gpui.corner_radii, 4);
-            ok &= json_get_u64_arr(buf, ss, se, "inset", g_gpui.inset, 4);
-            ok &= json_get_u64_arr(buf, ss, se, "size", g_gpui.size, 2);
+    if (ok && sb_loc_get_ok(&loc, "gpui_layout::gpui_layouts", &ok_s, &ok_e)) {
+        size_t ds = 0, de = 0, ss = 0, se = 0;
+        if (sb_json_find_field(loc.buf, ok_s, ok_e, "div", &ds, &de) &&
+            sb_json_find_field(loc.buf, ok_s, ok_e, "style", &ss, &se)) {
+            ok &= sb_json_get_u64(loc.buf, ds, de, "children", &v);       g_gpui.div_children = (size_t)v;
+            ok &= sb_json_get_u64(loc.buf, ds, de, "interactivity", &v);  g_gpui.div_interactivity = (size_t)v;
+            ok &= sb_json_get_u64(loc.buf, ss, se, "bytes", &v);          g_gpui.style_bytes = (size_t)v;
+            ok &= sb_json_get_u64(loc.buf, ss, se, "text_color", &v);     g_gpui.text_color = (size_t)v;
+            ok &= sb_json_get_u64(loc.buf, ss, se, "background", &v);     g_gpui.background = (size_t)v;
+            ok &= sb_json_get_u64(loc.buf, ss, se, "position", &v);       g_gpui.position = (size_t)v;
+            ok &= sb_json_get_u64_arr(loc.buf, ss, se, "corner_radii", g_gpui.corner_radii, 4);
+            ok &= sb_json_get_u64_arr(loc.buf, ss, se, "inset", g_gpui.inset, 4);
+            ok &= sb_json_get_u64_arr(loc.buf, ss, se, "size", g_gpui.size, 2);
         } else ok = false;
     } else ok = false;
 
-    if (json_find_field(buf, res_s, res_e, "gpui::hover_style", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e) &&
-        json_get_u64(buf, ok_s, ok_e, "slot", &v)) {
+    if (sb_loc_get_ok(&loc, "elements::element_layout", &ok_s, &ok_e) &&
+        sb_json_get_u64(loc.buf, ok_s, ok_e, "element_id", &v)) {
+        g_gpui.element_id = (size_t)v;
+    }
+
+    if (sb_loc_get_ok(&loc, "gpui::hover_style", &ok_s, &ok_e) &&
+        sb_json_get_u64(loc.buf, ok_s, ok_e, "slot", &v)) {
         g_gpui.hover_slot = (size_t)v;
     }
 
-    if (json_find_field(buf, res_s, res_e, "svg::svg_builders", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e)) {
-        if (json_get_u64(buf, ok_s, ok_e, "into_any", &v)) {
-            uintptr_t p = REBASE(v);
-            if (IN_IMG(p)) g_gpui.svg_into_any = p;
+    if (sb_loc_get_ok(&loc, "svg::svg_builders", &ok_s, &ok_e) &&
+        sb_json_get_u64(loc.buf, ok_s, ok_e, "style_box", &v)) {
+        g_gpui.svg_style_box = (size_t)v;
+    }
+
+    if (!ok) {
+        sb_loc_free(&loc);
+        sb_log(0, "modern-indicators v3.0.1: required locators missing");
+        return false;
+    }
+
+    MiScanResult scan;
+    memset(&scan, 0, sizeof(scan));
+    char cache_buf[2048];
+    size_t cache_len = 0;
+    if (sb_cache_get(&g_api, "mi_scan_v2", cache_buf, sizeof(cache_buf), &cache_len) &&
+        mi_scan_from_json(cache_buf, cache_len, &mod, &scan)) {
+        g_scan_cached = 1;
+        g_scan_ms = 0;
+    } else {
+        ULONGLONG t0 = GetTickCount64();
+        bool scanned = mi_scan_resolve(&mod, &loc, (uint32_t)g_gpui.background, &scan);
+        g_scan_ms = (unsigned long long)(GetTickCount64() - t0);
+        g_scan_cached = 0;
+        if (!scanned) {
+            sb_loc_free(&loc);
+            sb_log(0, "modern-indicators v3.0.1: dynamic anchor scan failed");
+            return false;
         }
-        if (json_get_u64(buf, ok_s, ok_e, "style_box", &v)) {
-            g_gpui.svg_style_box = (size_t)v;
+        int jlen = mi_scan_to_json(&scan, cache_buf, sizeof(cache_buf));
+        if (jlen > 0) {
+            sb_cache_put(&g_api, "mi_scan_v2", cache_buf);
         }
     }
 
-    if (json_find_field(buf, res_s, res_e, "channel::channel_row", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e) &&
-        json_get_u64(buf, ok_s, ok_e, "func", &v)) {
-        uintptr_t p = REBASE(v);
-        if (IN_IMG(p)) g_gpui.ch_func = p;
+    sb_loc_free(&loc);
+
+    g_gpui.ch_func         = rva_to_va(&mod, scan.ch_func);
+    g_gpui.dm_func         = rva_to_va(&mod, scan.dm_func);
+    g_gpui.vu_func         = rva_to_va(&mod, scan.vu_func);
+    g_gpui.svg_into_any    = rva_to_va(&mod, scan.svg_into_any);
+    g_gpui.svg_core        = rva_to_va(&mod, scan.svg_core);
+    g_gpui.div_req_layout  = rva_to_va(&mod, scan.div_req_layout);
+    g_gpui.li_render       = rva_to_va(&mod, scan.li_render);
+    g_gpui.el_bg           = rva_to_va(&mod, scan.el_bg);
+    g_gpui.li_is_hovered   = rva_to_va(&mod, scan.li_is_hovered);
+    g_gpui.unread_pill     = rva_to_va(&mod, scan.unread_pill);
+    g_gpui.ley_ch_func     = rva_to_va(&mod, scan.ley_ch_func);
+    g_gpui.ley_row_style   = rva_to_va(&mod, scan.ley_row_style);
+    g_gpui.ley_unread_pill = rva_to_va(&mod, scan.ley_unread_pill);
+    g_gpui.ley_vu_row      = rva_to_va(&mod, scan.ley_vu_row);
+    g_gpui.ley_vu_collapsed= rva_to_va(&mod, scan.ley_vu_collapsed);
+    g_gpui.ley_vu_hangout  = rva_to_va(&mod, scan.ley_vu_hangout);
+    g_gpui.ley_vu_audience = rva_to_va(&mod, scan.ley_vu_audience);
+    g_gpui.ley_vis_row     = rva_to_va(&mod, scan.ley_vis_row);
+    g_gpui.ley_el_new      = (LeyElNewFn)rva_to_va(&mod, scan.ley_el_new);
+    g_gpui.ley_el_style_mut= (LeyElStyleMutFn)rva_to_va(&mod, scan.ley_el_style_mut);
+    g_gpui.ley_el_child    = (LeyElChildFn)rva_to_va(&mod, scan.ley_el_child);
+    g_gpui.ley_el_make_mut = (LeyElMakeMutFn)rva_to_va(&mod, scan.ley_el_make_mut);
+    g_gpui.ley_el_set_hover= (LeyElSetHoverFn)rva_to_va(&mod, scan.ley_el_set_hover);
+
+    g_gpui.ch_fn_beg       = scan.ch_fn_beg;
+    g_gpui.ch_fn_end       = scan.ch_fn_end;
+    g_gpui.up_helper_beg   = scan.up_helper_beg;
+    g_gpui.up_helper_end   = scan.up_helper_end;
+    g_gpui.ley_ch_beg      = scan.ley_ch_beg;
+    g_gpui.ley_ch_end      = scan.ley_ch_end;
+    g_gpui.ley_up_alt_beg  = scan.ley_up_alt_beg;
+    g_gpui.ley_up_alt_end  = scan.ley_up_alt_end;
+
+    g_gpui.svg_path_off        = scan.svg_path_off;
+    g_gpui.drawable_div_off    = scan.drawable_div_off;
+    g_gpui.listitem_id_off     = scan.listitem_id_off;
+    g_gpui.vu_ch_id_off        = scan.vu_ch_id_off;
+    g_gpui.dm_ch_id_off        = scan.dm_ch_id_off;
+    g_gpui.dm_selected_off     = scan.dm_selected_off;
+    g_gpui.ch_id_off           = scan.ch_id_off;
+    g_gpui.ch_mention_off      = scan.ch_mention_off;
+    g_gpui.ch_type_off         = scan.ch_type_off;
+    g_gpui.ch_unread_off       = scan.ch_unread_off;
+    g_gpui.ch_muted_off        = scan.ch_muted_off;
+    g_gpui.ch_ctx_off          = scan.ch_ctx_off;
+    g_gpui.ch_selected_off     = scan.ch_selected_off;
+    g_gpui.ley_ch_id_off       = scan.ley_ch_id_off;
+    g_gpui.ley_ch_mention_off  = scan.ley_ch_mention_off;
+    g_gpui.ley_ch_type_off     = scan.ley_ch_type_off;
+    g_gpui.ley_ch_unread_off   = scan.ley_ch_unread_off;
+    g_gpui.ley_ch_muted_off    = scan.ley_ch_muted_off;
+    g_gpui.ley_ch_selected_off = scan.ley_ch_selected_off;
+    g_gpui.ley_ch_connected_off= scan.ley_ch_connected_off;
+
+    if (g_gpui.element_id > 0) {
+        g_gpui.eid_key_off = g_gpui.element_id + 0x08u;
+        g_gpui.eid_ptr_off = g_gpui.element_id + 0x18u;
+        g_gpui.eid_len_off = g_gpui.element_id + 0x20u;
     }
 
-    uintptr_t ch_direct = mod + (uintptr_t)CH_ROW_RVA;
-    static const uint8_t ch_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0xB8,0x48,0x16,0x00
-    };
-    if (IN_IMG(ch_direct + sizeof(ch_sig)) && memcmp((const void*)ch_direct, ch_sig, sizeof(ch_sig)) == 0) {
-        g_gpui.ch_func = ch_direct;
-    }
-
-    if (json_find_field(buf, res_s, res_e, "rows::dm_row", &s1, &e1) &&
-        json_find_field(buf, s1, e1, "Ok", &ok_s, &ok_e) &&
-        json_get_u64(buf, ok_s, ok_e, "func", &v)) {
-        uintptr_t p = REBASE(v);
-        if (IN_IMG(p)) {
-            g_gpui.dm_func = p;
-        }
-    }
-
-    uintptr_t did = mod + (uintptr_t)DIV_ID_RVA;
-    static const uint8_t did_sig[16] = {
-        0x55,0x56,0x48,0x83,0xEC,0x78,0x48,0x8D,0x6C,0x24,0x70,0x48,0xC7,0x45,0x00,0xFE
-    };
-    if (IN_IMG(did + sizeof(did_sig)) && memcmp((const void*)did, did_sig, sizeof(did_sig)) == 0) {
-        g_gpui.div_id = (DivIdFn)did;
-    }
-
-    uintptr_t vu = mod + (uintptr_t)VU_ROW_RVA;
-    static const uint8_t vu_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x28
-    };
-    if (IN_IMG(vu + sizeof(vu_sig)) && memcmp((const void*)vu, vu_sig, sizeof(vu_sig)) == 0) {
-        g_gpui.vu_func = vu;
-    }
-
-    uintptr_t li = mod + (uintptr_t)LISTITEM_RENDER_RVA;
-    static const uint8_t li_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x48
-    };
-    if (IN_IMG(li + sizeof(li_sig)) && memcmp((const void*)li, li_sig, sizeof(li_sig)) == 0) {
-        g_gpui.li_render = li;
-    }
-
-    uintptr_t eb = mod + (uintptr_t)LEYLINE_EL_BG_RVA;
-    static const uint8_t eb_sig[16] = {
-        0x55,0x56,0x57,0x48,0x83,0xEC,0x30,0x48,0x8D,0x6C,0x24,0x30,0x48,0xC7,0x45,0xF8
-    };
-    if (IN_IMG(eb + sizeof(eb_sig)) && memcmp((const void*)eb, eb_sig, sizeof(eb_sig)) == 0) {
-        g_gpui.el_bg = eb;
-    }
-
-    uintptr_t sc = mod + (uintptr_t)SVG_INTO_ANY_CORE_RVA;
-    static const uint8_t sc_sig[16] = {
-        0x55,0x56,0x57,0x53,0x48,0x81,0xEC,0x08,0x0B,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80
-    };
-    if (IN_IMG(sc + sizeof(sc_sig)) && memcmp((const void*)sc, sc_sig, sizeof(sc_sig)) == 0) {
-        g_gpui.svg_core = sc;
-    }
-
-    uintptr_t drl = mod + (uintptr_t)DIV_REQ_LAYOUT_RVA;
-    static const uint8_t drl_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xB8
-    };
-    if (IN_IMG(drl + sizeof(drl_sig)) && memcmp((const void*)drl, drl_sig, sizeof(drl_sig)) == 0) {
-        g_gpui.div_req_layout = drl;
-    }
-
-    uintptr_t lih = mod + (uintptr_t)LI_IS_HOVERED_RVA;
-    static const uint8_t lih_sig[16] = {
-        0x56,0x57,0x53,0x48,0x83,0xEC,0x50,0x4C,0x89,0xC6,0x48,0x89,0xD7,0x48,0x89,0xCB
-    };
-    if (IN_IMG(lih + sizeof(lih_sig)) && memcmp((const void*)lih, lih_sig, sizeof(lih_sig)) == 0) {
-        g_gpui.li_is_hovered = lih;
-    }
-
-    uintptr_t up = mod + (uintptr_t)UNREAD_PILL_RVA;
-    static const uint8_t up_sig[16] = {
-        0x55,0x56,0x57,0x53,0x48,0x81,0xEC,0x08,0x02,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80
-    };
-    if (IN_IMG(up + sizeof(up_sig)) && memcmp((const void*)up, up_sig, sizeof(up_sig)) == 0) {
-        g_gpui.unread_pill = up;
-    }
-
-    uintptr_t lch = mod + (uintptr_t)LEYLINE_CH_ROW_RVA;
-    static const uint8_t lch_sig[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x88
-    };
-    if (IN_IMG(lch + sizeof(lch_sig)) && memcmp((const void*)lch, lch_sig, sizeof(lch_sig)) == 0) {
-        g_gpui.ley_ch_func = lch;
-    }
-
-    uintptr_t lrs = mod + (uintptr_t)LEYLINE_ROW_STYLE_RVA;
-    static const uint8_t lrs_sig[16] = {
-        0x55,0x56,0x48,0x83,0xEC,0x78,0x48,0x8D,0x6C,0x24,0x70,0x0F,0x29,0x75,0xF0,0x48
-    };
-    if (IN_IMG(lrs + sizeof(lrs_sig)) && memcmp((const void*)lrs, lrs_sig, sizeof(lrs_sig)) == 0) {
-        g_gpui.ley_row_style = lrs;
-    }
-
-    uintptr_t lup = mod + (uintptr_t)LEYLINE_UNREAD_PILL_RVA;
-    static const uint8_t lup_sig[16] = {
-        0x55,0x56,0x48,0x81,0xEC,0x88,0x00,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80,0x00,0x00
-    };
-    if (IN_IMG(lup + sizeof(lup_sig)) && memcmp((const void*)lup, lup_sig, sizeof(lup_sig)) == 0) {
-        g_gpui.ley_unread_pill = lup;
-    }
-
-    uintptr_t lenew = mod + (uintptr_t)LEYLINE_EL_NEW_RVA;
-    static const uint8_t lenew_sig[16] = {
-        0x55,0x56,0x48,0x81,0xEC,0x38,0x01,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80,0x00,0x00
-    };
-    if (IN_IMG(lenew + sizeof(lenew_sig)) && memcmp((const void*)lenew, lenew_sig, sizeof(lenew_sig)) == 0) {
-        g_gpui.ley_el_new = (LeyElNewFn)lenew;
-    }
-
-    uintptr_t lesm = mod + (uintptr_t)LEYLINE_EL_STYLE_MUT_RVA;
-    static const uint8_t lesm_sig[16] = {
-        0x56,0x48,0x83,0xEC,0x20,0xE8,0xF2,0x4E,0x95,0x01,0x48,0x89,0xC6,0x48,0x8B,0x40
-    };
-    if (IN_IMG(lesm + sizeof(lesm_sig)) && memcmp((const void*)lesm, lesm_sig, sizeof(lesm_sig)) == 0) {
-        g_gpui.ley_el_style_mut = (LeyElStyleMutFn)lesm;
-    }
-
-    uintptr_t lech = mod + (uintptr_t)LEYLINE_EL_CHILD_RVA;
-    static const uint8_t lech_sig[16] = {
-        0x55,0x56,0x48,0x81,0xEC,0x88,0x00,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80,0x00,0x00
-    };
-    if (IN_IMG(lech + sizeof(lech_sig)) && memcmp((const void*)lech, lech_sig, sizeof(lech_sig)) == 0) {
-        g_gpui.ley_el_child = (LeyElChildFn)lech;
-    }
-
-    uintptr_t lemm = mod + (uintptr_t)LEYLINE_EL_MAKE_MUT_RVA;
-    static const uint8_t lemm_sig[16] = {
-        0x55,0x56,0x57,0x48,0x81,0xEC,0x40,0x01,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80,0x00
-    };
-    if (IN_IMG(lemm + sizeof(lemm_sig)) && memcmp((const void*)lemm, lemm_sig, sizeof(lemm_sig)) == 0) {
-        g_gpui.ley_el_make_mut = (LeyElMakeMutFn)lemm;
-    }
-
-    uintptr_t lesh = mod + (uintptr_t)LEYLINE_EL_SET_HOVER_RVA;
-    static const uint8_t lesh_sig[9] = {
-        0x48,0x83,0xC1,0x78,0xE9,0x27,0x03,0x01,0x00
-    };
-    if (IN_IMG(lesh + sizeof(lesh_sig)) && memcmp((const void*)lesh, lesh_sig, sizeof(lesh_sig)) == 0) {
-        g_gpui.ley_el_set_hover = (LeyElSetHoverFn)lesh;
-    }
-
-    free(buf);
-    return ok && IN_IMG((uintptr_t)g_gpui.div_new) && IN_IMG((uintptr_t)g_gpui.div_into_any) &&
-           IN_IMG((uintptr_t)g_gpui.div_push_any) && (g_gpui.ch_func || g_gpui.dm_func || g_gpui.ley_ch_func);
+    return g_gpui.div_new && g_gpui.div_into_any && g_gpui.div_push_any &&
+           (g_gpui.ch_func || g_gpui.dm_func || g_gpui.ley_ch_func);
 }
 
 static uint8_t lookup_state(const IdState* arr, size_t len, uint64_t id) {
@@ -708,6 +503,23 @@ static void ensure_default_style_template(void) {
     if (st) {
         memcpy(g_default_style, st, g_gpui.style_bytes);
         InterlockedExchange(&g_default_style_ready, 1);
+    }
+}
+
+static void validate_element_id_offset(void) {
+    if (!g_gpui.div_new || !g_gpui.div_style_mut || !g_gpui.div_interactivity || !g_gpui.element_id) return;
+    RawDiv tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    g_gpui.div_new(&tmp, g_gpui.caller_loc);
+    (void)g_gpui.div_style_mut(&tmp);
+    uint8_t* inter = NULL;
+    memcpy(&inter, (uint8_t*)&tmp + g_gpui.div_interactivity, sizeof(inter));
+    if (!inter || inter[g_gpui.element_id] != 0xFF) {
+        sb_log(1, "modern-indicators v3.0.1: element_id validation failed, disabling inline IDs");
+        g_gpui.element_id = 0;
+        g_gpui.eid_key_off = 0;
+        g_gpui.eid_ptr_off = 0;
+        g_gpui.eid_len_off = 0;
     }
 }
 
@@ -751,38 +563,39 @@ static void wrap_row_any(RawAnyElement* sret, uint8_t state, const Config* cfg, 
         bg_hsla = hover_hsla;
     }
 
+    bool has_id = (g_gpui.element_id != 0 && g_gpui.div_interactivity != 0 && id_prefix != NULL);
     bool has_bg = bg_hsla && bg_hsla[3] > 0.001f;
     bool has_bar = border_hsla && cfg->border_px > 0.1f && border_hsla[3] > 0.001f;
-    bool has_hover = allow_hover && hover_hsla && hover_hsla[3] > 0.001f && g_gpui.div_id != NULL && id_prefix != NULL;
-    bool has_id = (g_gpui.div_id != NULL && id_prefix != NULL);
+    bool has_hover = allow_hover && hover_hsla && hover_hsla[3] > 0.001f && has_id;
     if (!has_bg && !has_bar && !has_hover) return;
 
     RawAnyElement orig = *sret;
 
-    RawDiv d0, d1, d2, outer;
+    RawDiv d0, d1, outer;
     memset(&d0, 0, sizeof(d0));
     g_gpui.div_new(&d0, g_gpui.caller_loc);
     memset(&d1, 0, sizeof(d1));
     g_gpui.div_flex(&d1, &d0);
-    memset(&d2, 0, sizeof(d2));
-    g_gpui.div_flex_col(&d2, &d1);
-
-    if (has_id) {
-        RawElementId eid;
-        memset(&eid, 0, sizeof(eid));
-        eid.tag = 5;
-        eid.key = id_key;
-        eid.ss_tag = 0x18;
-        eid.ss_ptr = id_prefix;
-        eid.ss_len = id_len;
-        memset(&outer, 0, sizeof(outer));
-        g_gpui.div_id(&outer, &d2, &eid);
-    } else {
-        outer = d2;
-    }
+    memset(&outer, 0, sizeof(outer));
+    g_gpui.div_flex_col(&outer, &d1);
 
     uint8_t* st = g_gpui.div_style_mut(&outer);
     if (!st) { *sret = orig; return; }
+
+    if (has_id) {
+        uint8_t* inter = NULL;
+        memcpy(&inter, (uint8_t*)&outer + g_gpui.div_interactivity, sizeof(inter));
+        if (inter && inter[g_gpui.element_id] == 0xFF) {
+            RawElementId eid;
+            memset(&eid, 0, sizeof(eid));
+            eid.tag = 5;
+            eid.key = id_key;
+            eid.ss_tag = 0x18;
+            eid.ss_ptr = id_prefix;
+            eid.ss_len = id_len;
+            memcpy(inter + g_gpui.element_id, &eid, sizeof(eid));
+        }
+    }
 
     st_put_u64(st, g_gpui.size[0], W_FULL);
     uint64_t rad = gpui_px(cfg->rounding_px);
@@ -892,64 +705,13 @@ static bool lookup_ch_render_state_and_cfg(uint64_t id, ChRenderState* out_st, C
     return found;
 }
 
-static void probe_element_id_offsets(void) {
-    if (!g_gpui.div_new || !g_gpui.div_id || !g_gpui.div_interactivity || !g_gpui.hover_slot) return;
-    static const char probe_str[] = "mi-eid-probe-15";
-    RawDiv d0, d1;
-    memset(&d0, 0, sizeof(d0));
-    g_gpui.div_new(&d0, g_gpui.caller_loc);
-    RawElementId eid;
-    memset(&eid, 0, sizeof(eid));
-    eid.tag = 5;
-    eid.key = 0x1122334455667788ULL;
-    eid.ss_tag = 0x18;
-    eid.ss_ptr = probe_str;
-    eid.ss_len = 15;
-    memset(&d1, 0, sizeof(d1));
-    g_gpui.div_id(&d1, &d0, &eid);
-
-    uint8_t* inter = NULL;
-    memcpy(&inter, (uint8_t*)&d1 + g_gpui.div_interactivity, sizeof(inter));
-    if (!inter) return;
-    size_t limit = g_gpui.hover_slot;
-    if (limit > 0x400) limit = 0x400;
-    for (size_t off = 0; off + 16 <= limit; off += 8) {
-        const char* p = NULL;
-        size_t l = 0;
-        memcpy(&p, inter + off, 8);
-        memcpy(&l, inter + off + 8, 8);
-        if (p == probe_str && l == 15) {
-            g_gpui.eid_ptr_off = off;
-            g_gpui.eid_len_off = off + 8;
-            break;
-        }
-    }
-    if (g_gpui.eid_ptr_off >= 0x18) {
-        uint64_t k = 0;
-        memcpy(&k, inter + g_gpui.eid_ptr_off - 0x10, 8);
-        if (k == 0x1122334455667788ULL) {
-            g_gpui.eid_key_off = g_gpui.eid_ptr_off - 0x10;
-        }
-    }
-    if (!g_gpui.eid_key_off) {
-        for (size_t off = 0; off + 8 <= limit; off += 8) {
-            uint64_t k = 0;
-            memcpy(&k, inter + off, 8);
-            if (k == 0x1122334455667788ULL) {
-                g_gpui.eid_key_off = off;
-                break;
-            }
-        }
-    }
-}
-
 static void* listitem_render_detour(void* sret, uint8_t* item, void* window, void* cx) {
     bool in_ch = false;
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && item) {
         AcquireSRWLockShared(&g_lock);
         int en = g_cfg.enabled;
         ReleaseSRWLockShared(&g_lock);
-        if (en && shared_string_eq(item + LISTITEM_ID_OFF, "sidebar-channel", 15)) {
+        if (en && shared_string_eq(item + g_gpui.listitem_id_off, "sidebar-channel", 15)) {
             in_ch = true;
         }
     }
@@ -995,7 +757,7 @@ static void* div_req_layout_detour(void* drawable_div, void* window, void* out_o
         g_gpui.div_interactivity && g_gpui.eid_ptr_off >= 8 &&
         g_gpui.eid_len_off && g_gpui.eid_key_off) {
         uint8_t* inter = NULL;
-        memcpy(&inter, (uint8_t*)drawable_div + DRAWABLE_DIV_OFF + g_gpui.div_interactivity, sizeof(inter));
+        memcpy(&inter, (uint8_t*)drawable_div + g_gpui.drawable_div_off + g_gpui.div_interactivity, sizeof(inter));
         if ((uintptr_t)inter >= 0x10000) {
             uint8_t ss_tag = *(const uint8_t*)(inter + g_gpui.eid_ptr_off - 8);
             if (ss_tag == 0x18) {
@@ -1062,7 +824,7 @@ static void* svg_into_any_detour(RawAnyElement* sret, void* svg) {
                 const char* path = NULL;
                 size_t plen = 0;
                 bool is_speaker = false;
-                if (shared_string_view((const uint8_t*)svg + SVG_PATH_OFF, &path, &plen)) {
+                if (shared_string_view((const uint8_t*)svg + g_gpui.svg_path_off, &path, &plen)) {
                     is_speaker = mem_contains_ci(path, plen, "voice") ||
                                  mem_contains_ci(path, plen, "stage") ||
                                  mem_contains_ci(path, plen, "speaker");
@@ -1081,13 +843,19 @@ static void* svg_into_any_detour(RawAnyElement* sret, void* svg) {
     return g_orig_svg_into_any(sret, svg);
 }
 
+static inline bool in_rva_range(uintptr_t rva, uint32_t beg, uint32_t end) {
+    return beg != 0 && end > beg && rva >= (uintptr_t)beg && rva < (uintptr_t)end;
+}
+
 static void* unread_pill_detour(RawDiv* sret, uint8_t relevant, void* app) {
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && sret && g_gpui.div_new) {
         uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
         uintptr_t ret_rva = (ret_addr >= g_gpui.mod_base) ? (ret_addr - g_gpui.mod_base) : 0;
         InterlockedIncrement64(&g_stat_up_calls);
         InterlockedExchange64(&g_last_up_ret_rva, (LONG64)ret_rva);
-        if (g_tls_in_channel_row != 0 || ret_rva == UNREAD_PILL_CH_RET_RVA || ret_rva == UNREAD_PILL_HELPER_RET_RVA) {
+        if (g_tls_in_channel_row != 0 ||
+            in_rva_range(ret_rva, g_gpui.ch_fn_beg, g_gpui.ch_fn_end) ||
+            in_rva_range(ret_rva, g_gpui.up_helper_beg, g_gpui.up_helper_end)) {
             AcquireSRWLockShared(&g_lock);
             int en = g_cfg.enabled;
             ReleaseSRWLockShared(&g_lock);
@@ -1107,7 +875,8 @@ static void* unread_pill_detour(RawDiv* sret, uint8_t relevant, void* app) {
     return g_orig_unread_pill(sret, relevant, app);
 }
 
-static void* style_leyline_row(void* row, uint8_t state, const Config* cfg) {
+static void* style_leyline_row_ex(void* row, uint8_t state, const Config* cfg,
+                                  bool allow_hover, bool force_hover_bg, bool force_w_full) {
     if (!row || !cfg->enabled || !g_gpui.ley_el_style_mut) return row;
 
     const float* border_hsla = NULL;
@@ -1123,23 +892,29 @@ static void* style_leyline_row(void* row, uint8_t state, const Config* cfg) {
         hover_hsla = cfg->normal_hover_hsla;
     }
 
+    if (force_hover_bg && hover_hsla && hover_hsla[3] > 0.001f) {
+        bg_hsla = hover_hsla;
+    }
+
     bool has_bg = bg_hsla && bg_hsla[3] > 0.001f;
     bool has_bar = border_hsla && cfg->border_px > 0.1f && border_hsla[3] > 0.001f;
-    bool has_hover = hover_hsla && hover_hsla[3] > 0.001f;
+    bool has_hover = allow_hover && hover_hsla && hover_hsla[3] > 0.001f;
     if (!has_bg && !has_bar && !has_hover) return row;
 
     uint8_t* st = g_gpui.ley_el_style_mut(&row);
     if (st) {
+        if (force_w_full) st_put_u64(st, g_gpui.size[0], W_FULL);
         uint64_t rad = gpui_px(cfg->rounding_px);
         for (int i = 0; i < 4; i++) st_put_u64(st, g_gpui.corner_radii[i], rad);
         if (has_bg) st_solid_bg(st, g_gpui.background, bg_hsla);
     }
 
-    if (has_hover && g_gpui.ley_el_make_mut && g_gpui.ley_el_set_hover && g_gpui.style_bytes == 0x280) {
+    if (has_hover && g_gpui.ley_el_make_mut && g_gpui.ley_el_set_hover &&
+        g_gpui.style_bytes > 0 && g_gpui.style_bytes <= sizeof(g_default_style)) {
         ensure_default_style_template();
         if (InterlockedCompareExchange(&g_default_style_ready, 0, 0) != 0) {
-            uint8_t hst[0x280];
-            memcpy(hst, g_default_style, 0x280);
+            uint8_t hst[1024];
+            memcpy(hst, g_default_style, g_gpui.style_bytes);
             st_solid_bg(hst, g_gpui.background, hover_hsla);
             void* inner = g_gpui.ley_el_make_mut(&row);
             if (inner) g_gpui.ley_el_set_hover(inner, hst);
@@ -1164,6 +939,68 @@ static void* style_leyline_row(void* row, uint8_t state, const Config* cfg) {
     return row;
 }
 
+static void* style_leyline_row(void* row, uint8_t state, const Config* cfg) {
+    return style_leyline_row_ex(row, state, cfg, true, false, false);
+}
+
+static void* style_leyline_voice_subrow(void* row, uint64_t ch_id, bool force_w_full) {
+    if (!row || InterlockedCompareExchange(&g_live, 0, 0) == 0 || ch_id < MIN_SNOWFLAKE) {
+        return row;
+    }
+    uint64_t connected = (uint64_t)InterlockedCompareExchange64(&g_native_voice_id, 0, 0);
+    if (connected == 0) connected = (uint64_t)InterlockedCompareExchange64(&g_js_voice_id, 0, 0);
+    if (ch_id != connected) return row;
+
+    Config cfg_copy;
+    AcquireSRWLockShared(&g_lock);
+    cfg_copy = g_cfg;
+    ReleaseSRWLockShared(&g_lock);
+    if (!cfg_copy.enabled || !cfg_copy.style_voice_users) return row;
+
+    uint8_t vu_state = (InterlockedCompareExchange(&g_native_voice_selected, 0, 0) != 0) ? 2 : 4;
+    bool vu_force_hover = (InterlockedCompareExchange(&g_native_voice_hovered, 0, 0) != 0);
+    row = style_leyline_row_ex(row, vu_state, &cfg_copy, false, vu_force_hover, force_w_full);
+    InterlockedIncrement64(&g_stat_vu_styled);
+    return row;
+}
+
+static void* ley_vu_row_detour(void* a0, void* a1, void* a2, void* a3,
+                               uintptr_t s0, const void* ch_entry, uintptr_t user_idx,
+                               uintptr_t s3, uintptr_t s4, uintptr_t s5, uintptr_t s6, uintptr_t s7) {
+    uint64_t ch_id = 0;
+    if ((uintptr_t)ch_entry >= 0x10000 && g_gpui.vu_ch_id_off) {
+        ch_id = *(const uint64_t*)((const uint8_t*)ch_entry + g_gpui.vu_ch_id_off);
+    }
+    void* row = g_orig_ley_vu_row(a0, a1, a2, a3, s0, ch_entry, user_idx, s3, s4, s5, s6, s7);
+    return style_leyline_voice_subrow(row, ch_id, true);
+}
+
+static void* ley_vu_collapsed_detour(void* a0, void* a1, void* a2, const void* ch_entry,
+                                     uintptr_t s0, uintptr_t s1) {
+    uint64_t ch_id = 0;
+    if ((uintptr_t)ch_entry >= 0x10000 && g_gpui.vu_ch_id_off) {
+        ch_id = *(const uint64_t*)((const uint8_t*)ch_entry + g_gpui.vu_ch_id_off);
+    }
+    void* row = g_orig_ley_vu_collapsed(a0, a1, a2, ch_entry, s0, s1);
+    return style_leyline_voice_subrow(row, ch_id, true);
+}
+
+static void* ley_vu_hangout_detour(void* a0, void* a1, void* a2, void* a3,
+                                   uint64_t ch_id, uintptr_t s1, uintptr_t s2, uintptr_t s3) {
+    void* row = g_orig_ley_vu_hangout(a0, a1, a2, a3, ch_id, s1, s2, s3);
+    return style_leyline_voice_subrow(row, ch_id, true);
+}
+
+static void* ley_vu_audience_detour(uint64_t ch_id, uint32_t count, void* theme) {
+    void* row = g_orig_ley_vu_audience(ch_id, count, theme);
+    return style_leyline_voice_subrow(row, ch_id, true);
+}
+
+static void* ley_vis_row_detour(void* btn, uint64_t ch_id, uint8_t flag, void* arg3, void* theme) {
+    void* row = g_orig_ley_vis_row(btn, ch_id, flag, arg3, theme);
+    return style_leyline_voice_subrow(row, ch_id, true);
+}
+
 static void* leyline_row_style_detour(const LeyRowStyleCfg* cfg, void* el) {
     if (g_tls_in_ley_ch_row != 0 && cfg != NULL) {
         LeyRowStyleCfg mod = *cfg;
@@ -1183,7 +1020,9 @@ static void* leyline_unread_pill_detour(uint32_t color_rgba, float height) {
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && g_gpui.ley_el_new && g_gpui.ley_el_style_mut) {
         uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
         uintptr_t ret_rva = (ret_addr >= g_gpui.mod_base) ? (ret_addr - g_gpui.mod_base) : 0;
-        if (g_tls_in_ley_ch_row != 0 || ret_rva == LEYLINE_UP_CH_RET_RVA || ret_rva == LEYLINE_UP_ALT_RET_RVA) {
+        if (g_tls_in_ley_ch_row != 0 ||
+            in_rva_range(ret_rva, g_gpui.ley_ch_beg, g_gpui.ley_ch_end) ||
+            in_rva_range(ret_rva, g_gpui.ley_up_alt_beg, g_gpui.ley_up_alt_end)) {
             AcquireSRWLockShared(&g_lock);
             int en = g_cfg.enabled;
             ReleaseSRWLockShared(&g_lock);
@@ -1211,20 +1050,21 @@ static void* leyline_ch_row_detour(void* a0, void* a1, void* a2, void* a3,
     uint16_t ch_type = 0;
     uint8_t state = 0;
     Config cfg_copy;
+    memset(&cfg_copy, 0, sizeof(cfg_copy));
     bool active = false;
     bool is_connected = false;
     bool is_sel_flag = false;
 
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && a0 != NULL) {
         const uint8_t* p = (const uint8_t*)a0;
-        ch_id = *(const uint64_t*)(p + LEY_CH_ID_OFF);
+        ch_id = *(const uint64_t*)(p + g_gpui.ley_ch_id_off);
         if (ch_id >= MIN_SNOWFLAKE) {
-            uint32_t mentions = *(const uint32_t*)(p + LEY_CH_MENTION_OFF);
-            ch_type           = *(const uint16_t*)(p + LEY_CH_TYPE_OFF);
-            uint8_t is_unread = *(const uint8_t*)(p + LEY_CH_UNREAD_OFF);
-            uint8_t is_muted  = *(const uint8_t*)(p + LEY_CH_MUTED_OFF);
-            uint8_t is_sel    = *(const uint8_t*)(p + LEY_CH_SELECTED_OFF);
-            uint8_t is_conn_native = *(const uint8_t*)(p + LEY_CH_CONNECTED_OFF);
+            uint32_t mentions      = *(const uint32_t*)(p + g_gpui.ley_ch_mention_off);
+            ch_type                = *(const uint16_t*)(p + g_gpui.ley_ch_type_off);
+            uint8_t is_unread      = *(const uint8_t*)(p + g_gpui.ley_ch_unread_off);
+            uint8_t is_muted       = *(const uint8_t*)(p + g_gpui.ley_ch_muted_off);
+            uint8_t is_sel         = *(const uint8_t*)(p + g_gpui.ley_ch_selected_off);
+            uint8_t is_conn_native = *(const uint8_t*)(p + g_gpui.ley_ch_connected_off);
             is_sel_flag = (is_sel != 0);
 
             if (ch_type < 32) {
@@ -1303,21 +1143,22 @@ static void* channel_row_detour(void* sret, void* a1, void* a2, void* a3,
     uint16_t ch_type = 0;
     uint8_t state = 0;
     Config cfg_copy;
+    memset(&cfg_copy, 0, sizeof(cfg_copy));
     bool active = false;
     bool is_connected = false;
     bool is_sel_flag = false;
 
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && a1) {
         const uint8_t* p = (const uint8_t*)a1;
-        ch_id = *(const uint64_t*)(p + CH_ID_OFF);
+        ch_id = *(const uint64_t*)(p + g_gpui.ch_id_off);
         if (ch_id < MIN_SNOWFLAKE) {
             InterlockedCompareExchange64(&g_sample_ch_id, (LONG64)ch_id, 0);
         } else {
-            uint32_t mentions = *(const uint32_t*)(p + CH_MENTION_OFF);
-            ch_type           = *(const uint16_t*)(p + CH_TYPE_OFF);
-            uint8_t is_unread = *(const uint8_t*)(p + CH_UNREAD_OFF);
-            uint8_t is_muted  = *(const uint8_t*)(p + CH_MUTED_OFF);
-            uint8_t is_sel    = *(const uint8_t*)(p + CH_SELECTED_OFF);
+            uint32_t mentions = *(const uint32_t*)(p + g_gpui.ch_mention_off);
+            ch_type           = *(const uint16_t*)(p + g_gpui.ch_type_off);
+            uint8_t is_unread = *(const uint8_t*)(p + g_gpui.ch_unread_off);
+            uint8_t is_muted  = *(const uint8_t*)(p + g_gpui.ch_muted_off);
+            uint8_t is_sel    = *(const uint8_t*)(p + g_gpui.ch_selected_off);
             is_sel_flag = (is_sel != 0);
 
             if (ch_type < 32) {
@@ -1334,7 +1175,7 @@ static void* channel_row_detour(void* sret, void* a1, void* a2, void* a3,
                 InterlockedExchange(&g_sample_flags, packed);
             }
 
-            uintptr_t ctx_ptr = *(const uintptr_t*)(p + CH_CTX_OFF);
+            uintptr_t ctx_ptr = *(const uintptr_t*)(p + g_gpui.ch_ctx_off);
             if (ctx_ptr >= 0x10000 && ctx_ptr < 0x00007FFFFFFFFFF0ULL) {
                 uint64_t v_tag = *(const uint64_t*)(ctx_ptr + 0x00);
                 uint64_t v_cid = *(const uint64_t*)(ctx_ptr + 0x08);
@@ -1418,11 +1259,12 @@ static void* voice_user_detour(void* sret, void* a1, void* a2, void* a3,
     bool style_connected = false;
     uint64_t id_key = 0;
     Config cfg_copy;
+    memset(&cfg_copy, 0, sizeof(cfg_copy));
 
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && s0 && s1) {
         uint8_t tag = *(const uint8_t*)s1;
         if (tag >= 7 && tag <= 10) {
-            uint64_t ch_id = *(const uint64_t*)((const uint8_t*)s0 + VU_CH_ID_OFF);
+            uint64_t ch_id = *(const uint64_t*)((const uint8_t*)s0 + g_gpui.vu_ch_id_off);
             uint64_t connected = (uint64_t)InterlockedCompareExchange64(&g_native_voice_id, 0, 0);
             if (connected == 0) connected = (uint64_t)InterlockedCompareExchange64(&g_js_voice_id, 0, 0);
             if (ch_id >= MIN_SNOWFLAKE && ch_id == connected) {
@@ -1456,11 +1298,12 @@ static void* dm_row_detour(void* sret, void* a1, void* a2, void* a3,
     uint64_t dm_ch_id = 0;
     uint8_t state = 0;
     Config cfg_copy;
+    memset(&cfg_copy, 0, sizeof(cfg_copy));
     bool apply = false;
 
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && a2) {
-        dm_ch_id = *(const uint64_t*)((const uint8_t*)a2 + DM_CH_ID_OFF);
-        uint8_t is_sel = (a1 != NULL) ? *(const uint8_t*)((const uint8_t*)a1 + DM_SELECTED_OFF) : 0;
+        dm_ch_id = *(const uint64_t*)((const uint8_t*)a2 + g_gpui.dm_ch_id_off);
+        uint8_t is_sel = (a1 != NULL) ? *(const uint8_t*)((const uint8_t*)a1 + g_gpui.dm_selected_off) : 0;
         if (dm_ch_id >= MIN_SNOWFLAKE) {
             AcquireSRWLockShared(&g_lock);
             cfg_copy = g_cfg;
@@ -1490,19 +1333,18 @@ static void set_default_config(void) {
     rgb_to_hsla(preblend_rgb(0xffffff, 0.05f, SIDEBAR_BG_RGB), 1.00f, g_cfg.normal_hover_hsla);
 
     // Pre-blended opaque fills over SIDEBAR_BG_RGB (#030304) so adjacent rows never show a 1px overlap seam
-    // 0: unread (--primary-130-hsl #c2c2d9 under ClientTheme #08080c)
     rgb_to_hsla(0xc2c2d9, 0.75f, g_cfg.st[0].border_hsla);
     rgb_to_hsla(preblend_rgb(0xc2c2d9, 0.05f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[0].bg_hsla);
     rgb_to_hsla(preblend_rgb(0xc2c2d9, 0.10f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[0].hover_hsla);
-    // 1: selected (--brand-500 #7b82cf from ClientTheme #08080c)
+
     rgb_to_hsla(0x7b82cf, 1.00f, g_cfg.st[1].border_hsla);
     rgb_to_hsla(preblend_rgb(0x7b82cf, 0.15f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[1].bg_hsla);
     rgb_to_hsla(preblend_rgb(0x7b82cf, 0.25f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[1].hover_hsla);
-    // 2: mention (--red-400-hsl #fa777c)
+
     rgb_to_hsla(0xfa777c, 1.00f, g_cfg.st[2].border_hsla);
     rgb_to_hsla(preblend_rgb(0xfa777c, 0.15f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[2].bg_hsla);
     rgb_to_hsla(preblend_rgb(0xfa777c, 0.25f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[2].hover_hsla);
-    // 3: connected (--green-230-hsl #a2cbad)
+
     rgb_to_hsla(0xa2cbad, 1.00f, g_cfg.st[3].border_hsla);
     rgb_to_hsla(preblend_rgb(0xa2cbad, 0.15f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[3].bg_hsla);
     rgb_to_hsla(preblend_rgb(0xa2cbad, 0.25f, SIDEBAR_BG_RGB), 1.00f, g_cfg.st[3].hover_hsla);
@@ -1513,7 +1355,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     g_api = *api;
     memset(&g_gpui, 0, sizeof(g_gpui));
     set_default_config();
-    if (!load_locators()) return -2;
+    if (!load_locators_and_scan()) return -2;
 
     int hooked = 0;
     if (g_gpui.ch_func) {
@@ -1601,22 +1443,65 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
             hooked++;
         }
     }
+    if (g_gpui.ley_vu_row) {
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, (void*)g_gpui.ley_vu_row, (void*)ley_vu_row_detour, &orig) == 0 && orig) {
+            g_orig_ley_vu_row = (LeyVuRowFn)orig;
+            hooked++;
+        }
+    }
+    if (g_gpui.ley_vu_collapsed) {
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, (void*)g_gpui.ley_vu_collapsed, (void*)ley_vu_collapsed_detour, &orig) == 0 && orig) {
+            g_orig_ley_vu_collapsed = (LeyVuCollapsedFn)orig;
+            hooked++;
+        }
+    }
+    if (g_gpui.ley_vu_hangout) {
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, (void*)g_gpui.ley_vu_hangout, (void*)ley_vu_hangout_detour, &orig) == 0 && orig) {
+            g_orig_ley_vu_hangout = (LeyVuHangoutFn)orig;
+            hooked++;
+        }
+    }
+    if (g_gpui.ley_vu_audience) {
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, (void*)g_gpui.ley_vu_audience, (void*)ley_vu_audience_detour, &orig) == 0 && orig) {
+            g_orig_ley_vu_audience = (LeyVuAudienceFn)orig;
+            hooked++;
+        }
+    }
+    if (g_gpui.ley_vis_row) {
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, (void*)g_gpui.ley_vis_row, (void*)ley_vis_row_detour, &orig) == 0 && orig) {
+            g_orig_ley_vis_row = (LeyVisRowFn)orig;
+            hooked++;
+        }
+    }
     if (hooked == 0) return -3;
+    g_hooked_count = hooked;
 
-    probe_element_id_offsets();
+    validate_element_id_offset();
 
     InterlockedExchange(&g_live, 1);
-    char msg[384];
+    char cache_tag[32];
+    if (g_scan_cached) {
+        snprintf(cache_tag, sizeof(cache_tag), "hit");
+    } else {
+        snprintf(cache_tag, sizeof(cache_tag), "scan(%llums)", g_scan_ms);
+    }
+    char msg[512];
     snprintf(msg, sizeof(msg),
-             "modern-indicators v2.9.2: ready (%d hooks, ch=%d(0x%llx), dm=%d, vu=%d, li=%d, elbg=%d, drl=%d, lh=%d, up=%d, ley=%d%d%d, svg=%d, did=%d, eid=0x%zx/0x%zx)",
-             hooked, g_orig_ch != NULL,
-             (unsigned long long)(g_gpui.ch_func ? (g_gpui.ch_func - g_gpui.mod_base) : 0),
-             g_orig_dm != NULL, g_orig_vu != NULL,
+             "modern-indicators v3.0.1: ready (c=%s h=%d/17 ch=%d dm=%d vu=%d li=%d eb=%d drl=%d lih=%d up=%d lh=%d%d%d lvu=%d%d%d%d%d svg=%d eid=0x%zx sp=0x%zx)",
+             cache_tag, hooked,
+             g_orig_ch != NULL, g_orig_dm != NULL, g_orig_vu != NULL,
              g_orig_li_render != NULL, g_orig_el_bg != NULL, g_orig_div_req_layout != NULL,
              g_orig_li_is_hovered != NULL, g_orig_unread_pill != NULL,
              g_orig_ley_ch != NULL, g_orig_ley_row_style != NULL, g_orig_ley_unread_pill != NULL,
+             g_orig_ley_vu_row != NULL, g_orig_ley_vu_collapsed != NULL, g_orig_ley_vu_hangout != NULL,
+             g_orig_ley_vu_audience != NULL, g_orig_ley_vis_row != NULL,
              g_orig_svg_into_any != NULL,
-             g_gpui.div_id != NULL, g_gpui.eid_ptr_off, g_gpui.eid_key_off);
+             g_gpui.element_id, g_gpui.svg_path_off);
     sb_log(2, msg);
     return 0;
 }
@@ -1724,9 +1609,16 @@ __declspec(dllexport) void mi_status(const uint8_t* arg, size_t len, SunbirdRepl
     AcquireSRWLockShared(&g_lock);
     size_t jc = g_ch_state_len;
     ReleaseSRWLockShared(&g_lock);
-    char out[384];
+    char cache_tag[32];
+    if (g_scan_cached) {
+        snprintf(cache_tag, sizeof(cache_tag), "hit");
+    } else {
+        snprintf(cache_tag, sizeof(cache_tag), "scan(%llums)", g_scan_ms);
+    }
+    char out[512];
     snprintf(out, sizeof(out),
-        "v2.9.2 m:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld) l:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld,p=%lld) | vu=%lld dm=%lld svg=%lld pill=%lld | lh=%d%d%d jc=%zu v=%llu",
+        "v3.0.1 c=%s h=%d/17 m:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld) l:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld,p=%lld) | vu=%lld dm=%lld svg=%lld drl=%lld pill=%lld | lh=%d%d%d lvu=%d%d%d%d%d jc=%zu v=%llu",
+        cache_tag, g_hooked_count,
         (long long)InterlockedCompareExchange64(&g_stat_ch_calls, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_ch_styled, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_ch_unread, 0, 0),
@@ -1743,8 +1635,11 @@ __declspec(dllexport) void mi_status(const uint8_t* arg, size_t len, SunbirdRepl
         (long long)InterlockedCompareExchange64(&g_stat_vu_styled, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_dm_styled, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_svg_tinted, 0, 0),
+        (long long)InterlockedCompareExchange64(&g_stat_drl_hits, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_pill_stripped, 0, 0),
         g_orig_ley_ch != NULL, g_orig_ley_row_style != NULL, g_orig_ley_unread_pill != NULL,
+        g_orig_ley_vu_row != NULL, g_orig_ley_vu_collapsed != NULL, g_orig_ley_vu_hangout != NULL,
+        g_orig_ley_vu_audience != NULL, g_orig_ley_vis_row != NULL,
         jc,
         (unsigned long long)InterlockedCompareExchange64(&g_native_voice_id, 0, 0));
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
