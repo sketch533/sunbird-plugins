@@ -88,40 +88,12 @@ static HRESULT compile_hlsl(IzD3DCompileFn compile_fn, const char* src, const ch
                       (1u << 11) /* D3DCOMPILE_OPTIMIZATION_LEVEL3 */, 0, out_blob, out_err);
 }
 
-#define MEDIA_VIEW_RVA       0x0673B080ULL
-#define MEDIA_MOUSE_DOWN_RVA 0x066EB820ULL
-#define MEDIA_MOUSE_UP_RVA   0x066EB230ULL
-#define HITBOX_HOVERED_RVA   0x0A8FD150ULL
-#define DRAW_SIG_RVA         0x0D6389ECULL
-#define VIEWER_ZOOM_OFF      0x4F8ULL
-#define APP_PROPAGATE_OFF    0x5F0ULL
-#define RENDERER_RTV_OFF     0x0018ULL
-#define RENDERER_DAMAGE_OFF  0x0AD8ULL
-#define RENDERER_CTX_OFF     0x1568ULL
+#include "../common/sb_scan.h"
+#include "iz_scan.h"
 
 #define IZ_HOLD_TIMER_ID     ((UINT_PTR)0x495A4844u)
 #define WM_IZ_DEACTIVATE     (WM_APP + 0x5A)
 #define IZ_HOLD_MOVE_PX      5
-
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
 
 typedef void* (*MediaViewFn)(void* out, uint8_t* viewer, const float* rect, float a4,
                              uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9);
@@ -145,8 +117,8 @@ static SunbirdApi g_api;
 static volatile LONG g_live = 0;
 static SRWLOCK g_lock = SRWLOCK_INIT;
 
-static uintptr_t g_base = 0;
-static size_t g_img_size = 0;
+static IzScan g_scan;
+static char g_cache_tag[24] = "none";
 
 static MediaViewFn g_orig_media_view = NULL;
 static MediaMouseDownFn g_orig_media_mouse_down = NULL;
@@ -531,7 +503,7 @@ static void* media_view_detour(void* out, uint8_t* viewer, const float* rect, fl
                                  uintptr_t a5, uintptr_t a6, uintptr_t a7, uintptr_t a8, uintptr_t a9) {
     void* res = g_orig_media_view(out, viewer, rect, a4, a5, a6, a7, a8, a9);
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && viewer != NULL) {
-        float z = *(const float*)((uintptr_t)viewer + (uintptr_t)VIEWER_ZOOM_OFF);
+        float z = *(const float*)((uintptr_t)viewer + (uintptr_t)g_scan.viewer_zoom_off);
         LONG zoomed = (isfinite(z) && z > 1.001f) ? 1 : 0;
         InterlockedExchange(&g_viewer_zoomed, zoomed);
     }
@@ -569,7 +541,7 @@ static void media_mouse_down_detour(uintptr_t self, const uint8_t* event, uint8_
 
                 if (hold_ms <= 0) {
                     if (app != NULL) {
-                        *(volatile uint8_t*)((uintptr_t)app + (uintptr_t)APP_PROPAGATE_OFF) = 0;
+                        *(volatile uint8_t*)((uintptr_t)app + (uintptr_t)g_scan.app_propagate_off) = 0;
                     }
                     activate_lens_ui(hwnd);
                     return;
@@ -591,7 +563,7 @@ static void media_mouse_up_detour(uintptr_t self, const uint8_t* event, uint8_t 
         if (InterlockedExchange(&g_suppress_mouseup, 0) == 1) {
             deactivate_lens_ui(false);
             if (app != NULL) {
-                *(volatile uint8_t*)((uintptr_t)app + (uintptr_t)APP_PROPAGATE_OFF) = 0;
+                *(volatile uint8_t*)((uintptr_t)app + (uintptr_t)g_scan.app_propagate_off) = 0;
             }
             return;
         }
@@ -783,8 +755,8 @@ static void draw_lens_on_renderer(uintptr_t renderer) {
     LONG win_h = rc.bottom - rc.top;
     if (win_w <= 0 || win_h <= 0) return;
 
-    ID3D11DeviceContext* ctx = *(ID3D11DeviceContext**)(renderer + (uintptr_t)RENDERER_CTX_OFF);
-    ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)(renderer + (uintptr_t)RENDERER_RTV_OFF);
+    ID3D11DeviceContext* ctx = *(ID3D11DeviceContext**)(renderer + (uintptr_t)g_scan.renderer_ctx_off);
+    ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)(renderer + (uintptr_t)g_scan.renderer_rtv_off);
     if (!ctx || !rtv) {
         set_diag("err_null_ctx_rtv");
         return;
@@ -1058,7 +1030,9 @@ static void on_draw_cb(uintptr_t renderer, int32_t entering) {
     if (entering != 0) {
         if (InterlockedCompareExchange(&g_lens_active, 0, 0) != 0 ||
             InterlockedExchange(&g_lens_dirty_clear, 0) != 0) {
-            *(volatile uint32_t*)(renderer + (uintptr_t)RENDERER_DAMAGE_OFF) = 0;
+            if (g_scan.renderer_damage_off != 0) {
+                *(volatile uint32_t*)(renderer + (uintptr_t)g_scan.renderer_damage_off) = 0;
+            }
         }
         return;
     }
@@ -1071,53 +1045,54 @@ static void on_draw_cb(uintptr_t renderer, int32_t entering) {
     }
 }
 
-static bool resolve_image(void) {
-    HMODULE mod = GetModuleHandleW(NULL);
-    if (!mod) return false;
-    g_base = (uintptr_t)mod;
-    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)g_base;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(g_base + (uintptr_t)dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-    g_img_size = (size_t)nt->OptionalHeader.SizeOfImage;
-    return g_img_size > 0x100000;
-}
-
-static bool check_sig16(uintptr_t rva, const uint8_t sig[16]) {
-    if (rva + 16 > g_img_size) return false;
-    return memcmp((const void*)(g_base + rva), sig, 16) == 0;
-}
-
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (!api || api->version < 1 || !api->hook || !api->observe_draw) return -1;
     g_api = *api;
-    if (!resolve_image()) return -2;
 
-    static const uint8_t sig_view[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x98
-    };
-    static const uint8_t sig_mouse_down[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xEC,0xB8,0x00,0x00,0x00,0x48
-    };
-    static const uint8_t sig_mouse_up[16] = {
-        0x55,0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xEC,0xB8,0x00,0x00,0x00,0x48
-    };
-    static const uint8_t sig_hovered[16] = {
-        0x56,0x48,0x83,0xEC,0x30,0x48,0x8B,0x09,0x83,0xBA,0x00,0x1C,0x00,0x00,0x01,0x75
-    };
-    static const uint8_t sig_draw_ctx[16] = {
-        0x00,0x48,0x8B,0x01,0x48,0x8B,0x80,0x08,0x01,0x00,0x00,0xBA,0x01,0x00,0x00,0x00
-    };
-    if (!check_sig16((uintptr_t)MEDIA_VIEW_RVA, sig_view) ||
-        !check_sig16((uintptr_t)MEDIA_MOUSE_DOWN_RVA, sig_mouse_down) ||
-        !check_sig16((uintptr_t)MEDIA_MOUSE_UP_RVA, sig_mouse_up) ||
-        !check_sig16((uintptr_t)HITBOX_HOVERED_RVA, sig_hovered) ||
-        !check_sig16((uintptr_t)DRAW_SIG_RVA, sig_draw_ctx)) {
-        sb_log(0, "image-zoom: binary signature mismatch (Discord updated?)");
+    HMODULE h_exe = GetModuleHandleW(NULL);
+    SbModule mod;
+    if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
+        sb_log(0, "image-zoom v2.0.0: PE parse failed");
+        return -2;
+    }
+
+    char cbuf[512];
+    size_t clen = 0;
+    bool ok = false;
+    char tag[24];
+    if (sb_cache_get(&g_api, IZ_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        iz_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        SbLocators loc;
+        if (!sb_loc_load_api(&g_api, &loc)) {
+            sb_log(0, "image-zoom v2.0.0: locators.json load failed");
+            return -2;
+        }
+        DWORD t0 = GetTickCount();
+        ok = iz_scan_resolve(&mod, &loc, &g_scan);
+        DWORD dt = GetTickCount() - t0;
+        sb_loc_free(&loc);
+        if (ok) {
+            snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+            if (iz_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, IZ_CACHE_KEY, cbuf);
+            }
+        } else {
+            snprintf(tag, sizeof(tag), "fail");
+        }
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (!ok) {
+        sb_log(0, "image-zoom v2.0.0: dynamic scan failed");
         return -3;
     }
 
-    g_hitbox_hovered = (HitboxHoveredFn)(g_base + (uintptr_t)HITBOX_HOVERED_RVA);
+    g_hitbox_hovered = (HitboxHoveredFn)((uint8_t*)mod.base + (uintptr_t)g_scan.hitbox_hovered);
 
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
     if (u32) g_get_dpi_for_window = (GetDpiForWindowFn)(void*)GetProcAddress(u32, "GetDpiForWindow");
@@ -1128,37 +1103,41 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     ReleaseSRWLockExclusive(&g_lock);
 
     void* orig = NULL;
-    if (g_api.hook(g_api.context, (void*)(g_base + (uintptr_t)MEDIA_VIEW_RVA),
+    if (g_api.hook(g_api.context, (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.media_view),
                    (void*)media_view_detour, &orig) != 0 || !orig) {
-        sb_log(0, "image-zoom: failed to hook MediaViewer view");
+        sb_log(0, "image-zoom v2.0.0: failed to hook MediaViewer view");
         return -4;
     }
     g_orig_media_view = (MediaViewFn)orig;
 
     orig = NULL;
-    if (g_api.hook(g_api.context, (void*)(g_base + (uintptr_t)MEDIA_MOUSE_DOWN_RVA),
+    if (g_api.hook(g_api.context, (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.media_mouse_down),
                    (void*)media_mouse_down_detour, &orig) != 0 || !orig) {
-        sb_log(0, "image-zoom: failed to hook MediaViewer mouse_down");
+        sb_log(0, "image-zoom v2.0.0: failed to hook MediaViewer mouse_down");
         return -4;
     }
     g_orig_media_mouse_down = (MediaMouseDownFn)orig;
 
     orig = NULL;
-    if (g_api.hook(g_api.context, (void*)(g_base + (uintptr_t)MEDIA_MOUSE_UP_RVA),
+    if (g_api.hook(g_api.context, (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.media_mouse_up),
                    (void*)media_mouse_up_detour, &orig) != 0 || !orig) {
-        sb_log(0, "image-zoom: failed to hook MediaViewer mouse_up");
+        sb_log(0, "image-zoom v2.0.0: failed to hook MediaViewer mouse_up");
         return -4;
     }
     g_orig_media_mouse_up = (MediaMouseDownFn)orig;
 
     if (g_api.observe_draw(g_api.context, on_draw_cb) != 0) {
-        sb_log(0, "image-zoom: failed to register observe_draw");
+        sb_log(0, "image-zoom v2.0.0: failed to register observe_draw");
         return -5;
     }
     InterlockedExchange(&g_obs_installed, 1);
 
     InterlockedExchange(&g_live, 1);
-    sb_log(2, "image-zoom v1.4.3: ready (MediaViewer view+down+up + observe_draw D3D11 lens)");
+    char msg[160];
+    snprintf(msg, sizeof(msg), "image-zoom v2.0.0: ready (c=%s mv=0x%08X md=0x%08X mu=0x%08X z=0x%X rtv=0x%X)",
+             tag, g_scan.media_view, g_scan.media_mouse_down, g_scan.media_mouse_up,
+             g_scan.viewer_zoom_off, g_scan.renderer_rtv_off);
+    sb_log(2, msg);
     return 0;
 }
 
@@ -1243,16 +1222,18 @@ __declspec(dllexport) void iz_status(const uint8_t* arg, size_t len, SunbirdRepl
     float zm = g_cur_zoom;
     char diag[160];
     snprintf(diag, sizeof(diag), "%s", g_last_diag);
+    char tag[24];
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
     ReleaseSRWLockShared(&g_lock);
 
     LONG kf = InterlockedCompareExchange(&g_keep_frames_ok, 0, 0);
     LONG obs = InterlockedCompareExchange(&g_obs_hits, 0, 0);
     LONG act = InterlockedCompareExchange(&g_activate_count, 0, 0);
     LONG drw = InterlockedCompareExchange(&g_draw_count, 0, 0);
-    char out[256];
+    char out[288];
     snprintf(out, sizeof(out),
-             "v1.4.3 on=%d hooks=%d%d%d%d z=%ld hold=%dms kf=%ld obs=%ld act=%ld drw=%ld size=%.0f zm=%.2fx | %s",
-             en, g_orig_media_view != NULL, g_orig_media_mouse_down != NULL,
+             "v2.0.0 c=%s on=%d hooks=%d%d%d%d z=%ld hold=%dms kf=%ld obs=%ld act=%ld drw=%ld size=%.0f zm=%.2fx | %s",
+             tag, en, g_orig_media_view != NULL, g_orig_media_mouse_down != NULL,
              g_orig_media_mouse_up != NULL, InterlockedCompareExchange(&g_obs_installed, 0, 0) != 0,
              InterlockedCompareExchange(&g_viewer_zoomed, 0, 0), hold_ms,
              kf, obs, act, drw, (double)sz, (double)zm, diag);

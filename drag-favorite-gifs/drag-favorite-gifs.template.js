@@ -1,5 +1,5 @@
 // @description Drag and drop favorite GIFs directly in the GIF picker to reorder them
-// @version 1.0.5
+// @version 2.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions gateway discord native

@@ -9,30 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../common/sb_scan.h"
+#include "ma_scan.h"
 #include <math.h>
 
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
-
 typedef struct __attribute__((aligned(8))) { uint8_t b[0xA8]; } RawPill;
-typedef struct __attribute__((aligned(8))) { uint8_t b[0x98]; } RawInlineIcon;
+typedef struct __attribute__((aligned(8))) { uint8_t b[0x100]; } RawInlineIcon;
 typedef struct __attribute__((aligned(8))) {
     uint64_t cap;
     const char* ptr;
@@ -48,16 +30,6 @@ typedef void* (*CloneStringFn)(RawRustString* out, const RawRustString* src);
 typedef void* (*StrToSharedFn)(uint8_t* out_18, const char* ptr, size_t len);
 typedef uint8_t (*IsCompactFn)(void);
 typedef float (*GetScaleFn)(const void* cell);
-
-#define ATTACH_MENTION_ICONS_RVA 0x10AC327CULL
-#define INSERT_INLINE_ICON_RVA   0x10FC7987ULL
-#define BUILD_IMG_ICON_RVA       0x10AC2277ULL
-#define CLONE_STRING_RVA         0x0A7B9BF0ULL
-#define STR_TO_SHARED_RVA        0x0A7BA007ULL
-#define IS_COMPACT_RVA           0x0D5C2203ULL
-#define GET_SCALE_RVA            0x0AC258E0ULL
-#define SCALE_A_RVA              0x1813A218ULL
-#define SCALE_B_RVA              0x1813A210ULL
 
 #define USER_CAP   16384u
 #define USER_MASK  (USER_CAP - 1u)
@@ -89,8 +61,11 @@ typedef struct {
 static SunbirdApi g_api;
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static volatile LONG g_live = 0;
+static MaScan g_scan;
+static char g_cache_tag[24] = "none";
 
-static AttachMentionIconsFn g_orig_attach_mention_icons = NULL;
+static AttachMentionIconsFn g_orig_attach[MA_MAX_ATTACH];
+static uint32_t g_hooked_count = 0;
 static InsertInlineIconFn g_insert_inline_icon = NULL;
 static BuildImgIconFn g_build_img_icon = NULL;
 static CloneStringFn g_clone_string = NULL;
@@ -265,23 +240,24 @@ static void build_image_inline_icon(RawInlineIcon* icon, const char* url, float 
     g_build_img_icon(icon->b + 0x00, &s1, 6, scaled_px);
     g_str_to_shared(icon->b + 0x20, url, url_len);
 
-    icon->b[0x38] = 0xFF;
-    icon->b[0x50] = 0x18;
+    size_t sh = (g_scan.inline_icon_size >= 0x98u) ? (size_t)(g_scan.inline_icon_size - 0x98u) : 0u;
+    icon->b[0x38 + sh] = 0xFF;
+    icon->b[0x50 + sh] = 0x18;
     const char* id_ptr = static_id;
     size_t id_len = strlen(static_id);
-    memcpy(icon->b + 0x58, &id_ptr, sizeof(id_ptr));
-    memcpy(icon->b + 0x60, &id_len, sizeof(id_len));
+    memcpy(icon->b + 0x58 + sh, &id_ptr, sizeof(id_ptr));
+    memcpy(icon->b + 0x60 + sh, &id_len, sizeof(id_len));
 
     uint64_t zero64 = 0;
     uint32_t zero32 = 0;
-    memcpy(icon->b + 0x68, &zero64, sizeof(zero64));
-    memcpy(icon->b + 0x70, &zero32, sizeof(zero32));
+    memcpy(icon->b + 0x68 + sh, &zero64, sizeof(zero64));
+    memcpy(icon->b + 0x70 + sh, &zero32, sizeof(zero32));
 
-    memcpy(icon->b + 0x84, &size_px, sizeof(float));
-    memcpy(icon->b + 0x88, &margin_r, sizeof(float));
-    memcpy(icon->b + 0x8C, &margin_l, sizeof(float));
-    memcpy(icon->b + 0x90, &y_shift, sizeof(float));
-    memcpy(icon->b + 0x94, &radius, sizeof(float));
+    memcpy(icon->b + 0x84 + sh, &size_px, sizeof(float));
+    memcpy(icon->b + 0x88 + sh, &margin_r, sizeof(float));
+    memcpy(icon->b + 0x8C + sh, &margin_l, sizeof(float));
+    memcpy(icon->b + 0x90 + sh, &y_shift, sizeof(float));
+    memcpy(icon->b + 0x94 + sh, &radius, sizeof(float));
 }
 
 static void build_svg_inline_icon(RawInlineIcon* icon, const char* svg_path, float size_px,
@@ -295,30 +271,31 @@ static void build_svg_inline_icon(RawInlineIcon* icon, const char* svg_path, flo
     memcpy(icon->b + 0x10, &p_ptr, sizeof(p_ptr));
     memcpy(icon->b + 0x18, &p_len, sizeof(p_len));
 
-    icon->b[0x38] = 0xFF;
-    icon->b[0x50] = 0x18;
+    size_t sh = (g_scan.inline_icon_size >= 0x98u) ? (size_t)(g_scan.inline_icon_size - 0x98u) : 0u;
+    icon->b[0x38 + sh] = 0xFF;
+    icon->b[0x50 + sh] = 0x18;
     const char* id_ptr = static_id;
     size_t id_len = strlen(static_id);
-    memcpy(icon->b + 0x58, &id_ptr, sizeof(id_ptr));
-    memcpy(icon->b + 0x60, &id_len, sizeof(id_len));
+    memcpy(icon->b + 0x58 + sh, &id_ptr, sizeof(id_ptr));
+    memcpy(icon->b + 0x60 + sh, &id_len, sizeof(id_len));
 
     uint64_t zero64 = 0;
     uint32_t zero32 = 0;
     float zero_f = 0.0f;
-    memcpy(icon->b + 0x68, &zero64, sizeof(zero64));
-    memcpy(icon->b + 0x70, &zero32, sizeof(zero32));
+    memcpy(icon->b + 0x68 + sh, &zero64, sizeof(zero64));
+    memcpy(icon->b + 0x70 + sh, &zero32, sizeof(zero32));
 
-    memcpy(icon->b + 0x84, &size_px, sizeof(float));
-    memcpy(icon->b + 0x88, &margin_r, sizeof(float));
-    memcpy(icon->b + 0x8C, &margin_l, sizeof(float));
-    memcpy(icon->b + 0x90, &zero_f, sizeof(float));
-    memcpy(icon->b + 0x94, &zero_f, sizeof(float));
+    memcpy(icon->b + 0x84 + sh, &size_px, sizeof(float));
+    memcpy(icon->b + 0x88 + sh, &margin_r, sizeof(float));
+    memcpy(icon->b + 0x8C + sh, &margin_l, sizeof(float));
+    memcpy(icon->b + 0x90 + sh, &zero_f, sizeof(float));
+    memcpy(icon->b + 0x94 + sh, &zero_f, sizeof(float));
 }
 
-static void* attach_mention_icons_detour(RawPill* sret, RawPill* pill_in, const uint8_t* block,
+static void* attach_mention_icons_common(uint32_t idx, RawPill* sret, RawPill* pill_in, const uint8_t* block,
                                          uint64_t byte_start, uint64_t byte_end,
                                          const void* ctx, const uint8_t* style) {
-    void* ret = g_orig_attach_mention_icons(sret, pill_in, block, byte_start, byte_end, ctx, style);
+    void* ret = g_orig_attach[idx](sret, pill_in, block, byte_start, byte_end, ctx, style);
     if (InterlockedCompareExchange(&g_live, 0, 0) == 0 || !sret || !block || !style) {
         return ret;
     }
@@ -336,15 +313,15 @@ static void* attach_mention_icons_detour(RawPill* sret, RawPill* pill_in, const 
 
     if (!en) return ret;
 
-    const uint8_t* spans_ptr = *(const uint8_t* const*)(block + 0x38);
-    uint64_t spans_len = *(const uint64_t*)(block + 0x40);
+    const uint8_t* spans_ptr = *(const uint8_t* const*)(block + g_scan.links_off);
+    uint64_t spans_len = *(const uint64_t*)(block + g_scan.links_off + 8u);
     if ((uintptr_t)spans_ptr < 0x10000ULL || spans_len == 0 || spans_len > 2048ULL) {
         return ret;
     }
 
     const uint8_t* matched = NULL;
     for (uint64_t i = 0; i < spans_len; i++) {
-        const uint8_t* sp = spans_ptr + i * 0x50ULL;
+        const uint8_t* sp = spans_ptr + i * (uint64_t)g_scan.span_stride;
         uint64_t s0 = *(const uint64_t*)(sp + 0x00);
         uint64_t s1 = *(const uint64_t*)(sp + 0x08);
         if (s0 == byte_start && byte_end <= s1) {
@@ -359,9 +336,9 @@ static void* attach_mention_icons_detour(RawPill* sret, RawPill* pill_in, const 
         font_px = 16.0f;
     }
 
-    uint64_t tag = *(const uint64_t*)(matched + 0x10);
-    if (tag == 6ULL) {
-        uint64_t uid = *(const uint64_t*)(matched + 0x18);
+    uint64_t tag = *(const uint64_t*)(matched + g_scan.span_kind_off);
+    if (tag == (uint64_t)g_scan.user_tag) {
+        uint64_t uid = *(const uint64_t*)(matched + g_scan.span_kind_off + 8u);
         if (uid == 0) return ret;
         InterlockedIncrement64(&g_stat_user_hits);
 
@@ -399,10 +376,10 @@ static void* attach_mention_icons_detour(RawPill* sret, RawPill* pill_in, const 
             g_insert_inline_icon(sret, &tmp, &icon);
             InterlockedIncrement64(&g_stat_attached_user);
         }
-    } else if (tag == 7ULL && ri) {
-        uint64_t has_role = *(const uint64_t*)(matched + 0x18);
+    } else if (tag == (uint64_t)(g_scan.user_tag + 1u) && ri) {
+        uint64_t has_role = *(const uint64_t*)(matched + g_scan.span_kind_off + 8u);
         if (has_role == 1ULL) {
-            uint64_t rid = *(const uint64_t*)(matched + 0x20);
+            uint64_t rid = *(const uint64_t*)(matched + g_scan.span_kind_off + 16u);
             if (rid == 0) return ret;
             InterlockedIncrement64(&g_stat_role_hits);
 
@@ -438,69 +415,102 @@ static void* attach_mention_icons_detour(RawPill* sret, RawPill* pill_in, const 
     return ret;
 }
 
-static bool resolve_and_verify(void) {
-    uintptr_t mod = (uintptr_t)GetModuleHandleW(NULL);
-    if (!mod) return false;
-    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)mod;
-    IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)(mod + dos->e_lfanew);
-    uintptr_t img_end = mod + nt->OptionalHeader.SizeOfImage;
-
-    static const uint8_t sig_attach[16]  = { 0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x88 };
-    static const uint8_t sig_insert[16]  = { 0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xD8 };
-    static const uint8_t sig_build[16]   = { 0x55,0x56,0x57,0x53,0x48,0x81,0xEC,0xC8,0x00,0x00,0x00,0x48,0x8D,0xAC,0x24,0x80 };
-    static const uint8_t sig_clone[16]   = { 0x55,0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xEC,0x20,0x48,0x8D,0x6C,0x24,0x20,0x48 };
-    static const uint8_t sig_shared[16]  = { 0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xEC,0x40,0x4C,0x89,0xC7,0x48,0x89 };
-    static const uint8_t sig_compact[16] = { 0x48,0x8D,0x0D,0x66,0xB9,0x47,0x0A,0xE9,0xFC,0x36,0x66,0xFD,0x56,0x57,0x48,0x81 };
-    static const uint8_t sig_scale[16]   = { 0x48,0x83,0xEC,0x28,0x48,0x8B,0x01,0x31,0xC9,0xFF,0x15,0x89,0x15,0x89,0x0E,0x48 };
-
-    struct {
-        uintptr_t rva;
-        const uint8_t* sig;
-        void** out;
-    } checks[7] = {
-        { (uintptr_t)ATTACH_MENTION_ICONS_RVA, sig_attach,  (void**)&g_orig_attach_mention_icons },
-        { (uintptr_t)INSERT_INLINE_ICON_RVA,   sig_insert,  (void**)&g_insert_inline_icon },
-        { (uintptr_t)BUILD_IMG_ICON_RVA,       sig_build,   (void**)&g_build_img_icon },
-        { (uintptr_t)CLONE_STRING_RVA,         sig_clone,   (void**)&g_clone_string },
-        { (uintptr_t)STR_TO_SHARED_RVA,        sig_shared,  (void**)&g_str_to_shared },
-        { (uintptr_t)IS_COMPACT_RVA,           sig_compact, (void**)&g_is_compact },
-        { (uintptr_t)GET_SCALE_RVA,            sig_scale,   (void**)&g_get_scale },
-    };
-
-    for (int i = 0; i < 7; i++) {
-        uintptr_t addr = mod + checks[i].rva;
-        if (addr < mod || addr + 16 >= img_end) return false;
-        if (memcmp((const void*)addr, checks[i].sig, 16) != 0) return false;
-        *checks[i].out = (void*)addr;
+#define DEFINE_ATTACH_DETOUR(N) \
+    static void* attach_detour_##N(RawPill* sret, RawPill* pill_in, const uint8_t* block, \
+                                   uint64_t byte_start, uint64_t byte_end, \
+                                   const void* ctx, const uint8_t* style) { \
+        return attach_mention_icons_common(N##u, sret, pill_in, block, byte_start, byte_end, ctx, style); \
     }
 
-    uintptr_t sa = mod + (uintptr_t)SCALE_A_RVA;
-    uintptr_t sb = mod + (uintptr_t)SCALE_B_RVA;
-    if (sa < mod || sa + 8 >= img_end || sb < mod || sb + 8 >= img_end) return false;
-    g_scale_a = (const void*)sa;
-    g_scale_b = (const void*)sb;
-    return true;
-}
+DEFINE_ATTACH_DETOUR(0)  DEFINE_ATTACH_DETOUR(1)  DEFINE_ATTACH_DETOUR(2)  DEFINE_ATTACH_DETOUR(3)
+DEFINE_ATTACH_DETOUR(4)  DEFINE_ATTACH_DETOUR(5)  DEFINE_ATTACH_DETOUR(6)  DEFINE_ATTACH_DETOUR(7)
+DEFINE_ATTACH_DETOUR(8)  DEFINE_ATTACH_DETOUR(9)  DEFINE_ATTACH_DETOUR(10) DEFINE_ATTACH_DETOUR(11)
+DEFINE_ATTACH_DETOUR(12) DEFINE_ATTACH_DETOUR(13) DEFINE_ATTACH_DETOUR(14) DEFINE_ATTACH_DETOUR(15)
+
+static void* const k_attach_detours[MA_MAX_ATTACH] = {
+    (void*)attach_detour_0,  (void*)attach_detour_1,  (void*)attach_detour_2,  (void*)attach_detour_3,
+    (void*)attach_detour_4,  (void*)attach_detour_5,  (void*)attach_detour_6,  (void*)attach_detour_7,
+    (void*)attach_detour_8,  (void*)attach_detour_9,  (void*)attach_detour_10, (void*)attach_detour_11,
+    (void*)attach_detour_12, (void*)attach_detour_13, (void*)attach_detour_14, (void*)attach_detour_15
+};
 
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (!api || api->version < 1 || !api->hook) return -1;
     g_api = *api;
 
-    if (!resolve_and_verify()) {
-        sb_log(0, "mention-avatars: binary signature mismatch (Discord updated?)");
+    HMODULE h_exe = GetModuleHandleW(NULL);
+    SbModule mod;
+    if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
+        sb_log(0, "mention-avatars v2.0.0: PE parse failed");
+        return -2;
+    }
+
+    char cbuf[1024];
+    size_t clen = 0;
+    bool ok = false;
+    char tag[24];
+    if (sb_cache_get(&g_api, MA_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        ma_scan_from_json(cbuf, clen, &mod, &g_scan)) {
+        ok = true;
+        snprintf(tag, sizeof(tag), "hit");
+    } else {
+        SbLocators loc;
+        if (!sb_loc_load_api(&g_api, &loc)) {
+            sb_log(0, "mention-avatars v2.0.0: locators.json load failed");
+            return -2;
+        }
+        DWORD t0 = GetTickCount();
+        ok = ma_scan_resolve(&mod, &loc, &g_scan);
+        DWORD dt = GetTickCount() - t0;
+        sb_loc_free(&loc);
+        if (ok) {
+            snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+            if (ma_scan_to_json(&g_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, MA_CACHE_KEY, cbuf);
+            }
+        } else {
+            snprintf(tag, sizeof(tag), "fail");
+        }
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (!ok) {
+        sb_log(0, "mention-avatars v2.0.0: dynamic scan failed");
         return -3;
     }
 
-    void* orig = NULL;
-    void* target = (void*)g_orig_attach_mention_icons;
-    if (g_api.hook(g_api.context, target, (void*)attach_mention_icons_detour, &orig) != 0 || !orig) {
-        sb_log(0, "mention-avatars: failed to hook attach_mention_icons");
+    const uint8_t* base = (const uint8_t*)mod.base;
+    g_insert_inline_icon        = (InsertInlineIconFn)(base + (uintptr_t)g_scan.insert_inline_icon);
+    g_build_img_icon            = (BuildImgIconFn)(base + (uintptr_t)g_scan.build_img_icon);
+    g_clone_string              = (CloneStringFn)(base + (uintptr_t)g_scan.clone_string);
+    g_str_to_shared             = (StrToSharedFn)(base + (uintptr_t)g_scan.str_to_shared);
+    g_is_compact                = (IsCompactFn)(base + (uintptr_t)g_scan.is_compact);
+    g_get_scale                 = (GetScaleFn)(base + (uintptr_t)g_scan.get_scale);
+    g_scale_a                   = (const void*)(base + (uintptr_t)g_scan.scale_a);
+    g_scale_b                   = (const void*)(base + (uintptr_t)g_scan.scale_b);
+
+    memset(g_orig_attach, 0, sizeof(g_orig_attach));
+    g_hooked_count = 0;
+    for (uint32_t i = 0; i < g_scan.attach_count && i < MA_MAX_ATTACH; i++) {
+        void* orig = NULL;
+        void* target = (void*)(base + (uintptr_t)g_scan.attach_fns[i]);
+        if (g_api.hook(g_api.context, target, k_attach_detours[i], &orig) == 0 && orig) {
+            g_orig_attach[i] = (AttachMentionIconsFn)orig;
+            g_hooked_count++;
+        }
+    }
+    if (g_hooked_count == 0) {
+        sb_log(0, "mention-avatars v2.0.0: failed to hook any attach_mention_icons");
         return -4;
     }
-    g_orig_attach_mention_icons = (AttachMentionIconsFn)orig;
 
     InterlockedExchange(&g_live, 1);
-    sb_log(2, "mention-avatars v1.0.1: ready (MentionAvatars native hook)");
+    char msg[192];
+    snprintf(msg, sizeof(msg), "mention-avatars v2.0.0: ready (c=%s hooks=%u/%u att0=0x%08X ins=0x%08X isz=0x%X)",
+             tag, g_hooked_count, g_scan.attach_count, g_scan.attach_fns[0], g_scan.insert_inline_icon, g_scan.inline_icon_size);
+    sb_log(2, msg);
     return 0;
 }
 
@@ -660,12 +670,15 @@ __declspec(dllexport) void ma_status(const uint8_t* arg, size_t len, SunbirdRepl
     int dri = g_cfg_default_role_icon;
     uint64_t gid = g_cur_guild_id;
     uint32_t cu = g_cnt_users, cg = g_cnt_gusers, cr = g_cnt_roles;
+    char tag[24];
+    snprintf(tag, sizeof(tag), "%s", g_cache_tag);
     ReleaseSRWLockShared(&g_lock);
 
-    char out[256];
+    char out[288];
     snprintf(out, sizeof(out),
-             "v1.0.1 hook=%d en=%d ri=%d dri=%d | guild=%llu cache=u:%u/g:%u/r:%u | hits=u:%lld/r:%lld att=u:%lld/r:%lld calls=%lld",
-             g_orig_attach_mention_icons != NULL,
+             "v2.0.0 c=%s hook=%u/%u en=%d ri=%d dri=%d | guild=%llu cache=u:%u/g:%u/r:%u | hits=u:%lld/r:%lld att=u:%lld/r:%lld calls=%lld",
+             tag,
+             g_hooked_count, g_scan.attach_count,
              en, ri, dri,
              (unsigned long long)gid,
              cu, cg, cr,

@@ -1,5 +1,5 @@
 // @description Shows user avatars and role icons inside mentions (like Vencord MentionAvatars)
-// @version 1.0.1
+// @version 2.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions gateway discord native

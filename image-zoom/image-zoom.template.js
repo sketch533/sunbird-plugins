@@ -1,5 +1,5 @@
 // @description Magnifying glass lens on opened images (hold LMB + scroll wheel to zoom, Shift+scroll to resize, like Vencord ImageZoom)
-// @version 1.4.3
+// @version 2.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions native

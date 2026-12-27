@@ -42,11 +42,12 @@ if (-not $zig) { throw "zig.exe not found!" }
 
 $cPath   = Join-Path $projDir "drag_favorite_gifs.c"
 $dllPath = Join-Path $projDir "drag_favorite_gifs.dll"
+$commonDir = [IO.Path]::GetFullPath((Join-Path $projDir "..\common"))
 Remove-Item $dllPath -Force -ErrorAction SilentlyContinue
 
 Write-Host "Compiling drag_favorite_gifs.dll..." -ForegroundColor Cyan
 $ErrorActionPreference = "Continue"
-$ccOut = & $zig cc -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -o $dllPath $cPath -luser32 2>&1
+$ccOut = & $zig cc -target x86_64-windows-gnu -shared -O2 -Wall -Wextra "-I$commonDir" -o $dllPath $cPath -luser32 2>&1
 $ccCode = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 

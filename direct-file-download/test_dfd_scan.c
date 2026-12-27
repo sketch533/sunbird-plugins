@@ -48,6 +48,7 @@ int main(void) {
            ok ? 1 : 0, (unsigned long)dt, mod.timestamp, mod.size_of_image);
     check_bool("dfd_scan_exe returned true", ok);
     check_u32("open_url_inner", s.open_url_inner, 0x0EE8F8E0u);
+    check_u32("gpui_open_url",  s.gpui_open_url,  0x09DD7F50u);
 
     char jbuf[256];
     int jlen = dfd_scan_to_json(&s, jbuf, sizeof(jbuf));

@@ -1,5 +1,5 @@
 // @description Directly download Discord attachments to disk instead of opening them in the browser
-// @version 2.0.0
+// @version 2.0.1
 // @author Shamil
 // @platform windows-x86_64
 // @permissions native
@@ -280,7 +280,7 @@ phoenix.onUnload(() => {
     libId = await phoenix.native.load(NATIVE_URL, NATIVE_SHA256);
     pushConfig();
     pollTimer = setInterval(pollEvents, 1000);
-    phoenix.log.info("[direct-file-download] v2.0.0 ready");
+    phoenix.log.info("[direct-file-download] v2.0.1 ready");
   } catch (e) {
     phoenix.log.error("[direct-file-download] init failed:", e);
   }

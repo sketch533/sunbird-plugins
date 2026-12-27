@@ -279,9 +279,11 @@ typedef struct RustString {
 } RustString;
 
 typedef void* (*OpenUrlInnerFn)(const RustString* url);
+typedef void* (*GpuiOpenUrlFn)(void* self, const char* ptr, size_t len);
 
 static SunbirdApi g_api;
 static OpenUrlInnerFn g_orig_open_url = NULL;
+static GpuiOpenUrlFn g_orig_gpui_open_url = NULL;
 static volatile LONG g_live = 0;
 static DfdScan g_scan;
 static char g_cache_tag[24] = "none";
@@ -611,7 +613,8 @@ static int spawn_download(const char* url, size_t len, int fallback) {
 }
 
 static void* open_url_inner_detour(const RustString* url) {
-    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && url && url->ptr && url->len > 0) {
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && url &&
+        ((const uint8_t*)url)[0x18] == 0 && url->ptr && url->len > 0) {
         AcquireSRWLockShared(&g_cfg_lock);
         int enabled = g_cfg_enabled;
         int all_cdn = g_cfg_all_cdn;
@@ -627,6 +630,23 @@ static void* open_url_inner_detour(const RustString* url) {
     return g_orig_open_url ? g_orig_open_url(url) : NULL;
 }
 
+static void* gpui_open_url_detour(void* self, const char* ptr, size_t len) {
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && ptr && len > 0) {
+        AcquireSRWLockShared(&g_cfg_lock);
+        int enabled = g_cfg_enabled;
+        int all_cdn = g_cfg_all_cdn;
+        int fallback = g_cfg_fallback;
+        ReleaseSRWLockShared(&g_cfg_lock);
+
+        if (enabled && is_discord_download_url(ptr, len, all_cdn)) {
+            if (spawn_download(ptr, len, fallback)) {
+                return NULL; /* Ok(()) */
+            }
+        }
+    }
+    return g_orig_gpui_open_url ? g_orig_gpui_open_url(self, ptr, len) : NULL;
+}
+
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (!api || api->version < 1 || !api->hook) return -1;
     g_api = *api;
@@ -634,7 +654,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "direct-file-download v2.0.0: failed to parse Discord.exe PE");
+        sb_log(0, "direct-file-download v2.0.1: failed to parse Discord.exe PE");
         return -2;
     }
 
@@ -664,23 +684,38 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     ReleaseSRWLockExclusive(&g_cfg_lock);
 
     if (!ok) {
-        sb_log(0, "direct-file-download v2.0.0: Discord.exe scan failed");
+        sb_log(0, "direct-file-download v2.0.1: Discord.exe scan failed");
         return -3;
     }
 
-    void* target = (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.open_url_inner);
-    void* orig = NULL;
-    if (g_api.hook(g_api.context, target, (void*)open_url_inner_detour, &orig) != 0 || !orig) {
-        sb_log(0, "direct-file-download v2.0.0: failed to hook open_url_inner");
+    int hooked = 0;
+    if (g_scan.open_url_inner != 0) {
+        void* target = (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.open_url_inner);
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, target, (void*)open_url_inner_detour, &orig) == 0 && orig) {
+            g_orig_open_url = (OpenUrlInnerFn)orig;
+            hooked++;
+        }
+    }
+    if (g_scan.gpui_open_url != 0) {
+        void* target = (void*)((uint8_t*)mod.base + (uintptr_t)g_scan.gpui_open_url);
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, target, (void*)gpui_open_url_detour, &orig) == 0 && orig) {
+            g_orig_gpui_open_url = (GpuiOpenUrlFn)orig;
+            hooked++;
+        }
+    }
+    if (hooked == 0) {
+        sb_log(0, "direct-file-download v2.0.1: failed to hook open_url targets");
         return -4;
     }
-    g_orig_open_url = (OpenUrlInnerFn)orig;
     InterlockedExchange(&g_live, 1);
 
-    char msg[128];
+    char msg[160];
     snprintf(msg, sizeof(msg),
-             "direct-file-download v2.0.0: ready (c=%s, open_url_inner=0x%08X)",
-             tag, g_scan.open_url_inner);
+             "direct-file-download v2.0.1: ready (c=%s hooks=%d%d inner=0x%08X gpui=0x%08X)",
+             tag, g_orig_open_url != NULL, g_orig_gpui_open_url != NULL,
+             g_scan.open_url_inner, g_scan.gpui_open_url);
     sb_log(2, msg);
     return 0;
 }
@@ -805,8 +840,8 @@ __declspec(dllexport) void dfd_status(const uint8_t* arg, size_t len, SunbirdRep
 
     char out[320];
     snprintf(out, sizeof(out),
-             "v2.0.0 c=%s hook=%d en=%d allCdn=%d fb=%d ok=%ld err=%ld pend=%ld | %s",
-             tag, g_orig_open_url != NULL, en, all, fb, okc, errc, pend, diag);
+             "v2.0.1 c=%s hooks=%d%d en=%d allCdn=%d fb=%d ok=%ld err=%ld pend=%ld | %s",
+             tag, g_orig_open_url != NULL, g_orig_gpui_open_url != NULL, en, all, fb, okc, errc, pend, diag);
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
 }
 
