@@ -175,25 +175,8 @@ static void deserialize_boosts_buf(const char* buf) {
 
 #ifndef VB_UNIT_TEST
 
-typedef void (*SunbirdReply)(void* slot, const uint8_t* bytes, size_t len);
-typedef void (*SunbirdDrawCb)(uintptr_t renderer, int32_t entering);
-
-typedef struct SunbirdApi {
-    uint32_t version;
-    uintptr_t context;
-    void (*log)(uintptr_t context, uint32_t level, const uint8_t* text, size_t len);
-    int32_t (*hook)(uintptr_t context, void* target, void* detour, void** original);
-    int32_t (*unhook)(uintptr_t context, void* target);
-    int32_t (*query)(uintptr_t context, const uint8_t* what, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*observe_draw)(uintptr_t context, SunbirdDrawCb cb);
-    void (*redraw)(uintptr_t context);
-    const void* (*index)(uintptr_t context);
-    int32_t (*cached)(uintptr_t context, const uint8_t* name, size_t len, SunbirdReply reply, void* slot);
-    int32_t (*cache)(uintptr_t context, const uint8_t* name, size_t len, const uint8_t* value, size_t value_len);
-    int32_t (*keep_frames)(uintptr_t context, int32_t on);
-    void (*present_again)(uintptr_t context, int32_t pace_with_display);
-    int32_t (*backdrop)(uintptr_t context, int32_t drawing, const uint8_t* reason, size_t len);
-} SunbirdApi;
+#include "../common/sb_scan.h"
+#include "vb_scan.h"
 
 typedef void* (*SliderNewFn)(void* sret, float min_v, float max_v, float val);
 typedef float (*GetVolFn)(uintptr_t store, uint64_t user);
@@ -203,40 +186,6 @@ typedef void  (*ConnectUserFn)(uintptr_t self, const uint8_t* ptr, size_t len,
                                uintptr_t ssrc, uintptr_t video_ptr, uintptr_t videos_len,
                                uintptr_t flag, float volume);
 typedef void  (*ConnValueFn)(uintptr_t self, const uint8_t* ptr, size_t len, float val);
-
-/* Discord.exe (2.0.36116.0) */
-#define MENU_RVA             0x058D6820ULL
-#define BUILDER_START_RVA    0x0574BBA7ULL
-#define BUILDER_END_RVA      0x0574BD97ULL
-#define SLIDER_RVA           0x096BB3F0ULL
-#define GET_RVA              0x0C581F20ULL
-#define GET_STREAM_VOL_RVA   0x0C583210ULL
-#define SET_RVA              0x0C5842A0ULL
-#define SET_STREAM_VOL_RVA   0x0C585CE0ULL
-#define PERC_TO_AMP_RVA      0x08F08C8CULL
-#define CONN_USER_RVA        0x0EFB52B0ULL
-#define CONN_VOL_RVA         0x0EFB5790ULL
-#define CONN_GAIN_RVA        0x0EFB5F60ULL
-
-/* discord_media_core.dll */
-#define MEDIA_CONN_USER_RVA  0x005AB750ULL
-#define MEDIA_CONN_VOL_RVA   0x005AC1B0ULL
-#define MEDIA_CONN_GAIN_RVA  0x005AE390ULL
-
-/* 10.0f clamp sites (minss opcode 0x5D at +10 -> movss opcode 0x10) */
-#define MEDIA_SRC_CLAMP_RVA  0x0131A06CULL
-#define MEDIA_MIX_CLAMP1_RVA 0x013261DEULL
-#define MEDIA_MIX_CLAMP2_RVA 0x0132B00CULL
-
-static const uint8_t g_sig_src_clamp[16] = {
-    0xF3,0x0F,0x10,0x05,0x78,0x37,0x0C,0x02,0xF3,0x0F,0x5D,0xC2,0xF3,0x0F,0x11,0x81
-};
-static const uint8_t g_sig_mix_clamp1[16] = {
-    0xF3,0x0F,0x10,0x05,0x06,0x76,0x0B,0x02,0xF3,0x0F,0x5D,0xC1,0x0F,0x29,0x85,0x90
-};
-static const uint8_t g_sig_mix_clamp2[16] = {
-    0xF3,0x0F,0x10,0x35,0xD8,0x27,0x0B,0x02,0xF3,0x0F,0x5D,0xF1,0x49,0x8B,0xBA,0x20
-};
 
 static SunbirdApi g_api;
 static volatile LONG g_live = 0;
@@ -255,6 +204,11 @@ static size_t g_img_size = 0;
 static uintptr_t g_builder_start = 0;
 static uintptr_t g_builder_end = 0;
 
+static VbExeScan g_exe_scan;
+static VbMediaScan g_media_scan;
+static char g_exe_cache_tag[24] = "none";
+static char g_media_cache_tag[24] = "wait";
+
 /* Referenced from naked menu_shim via RIP-relative addressing */
 __attribute__((used)) void* g_orig_menu = NULL;
 __attribute__((used)) volatile LONG g_item_get_kind = 0;    /* 0=none, 1=user, 2=stream */
@@ -267,9 +221,6 @@ static GetVolFn g_orig_get_stream = NULL;
 static SetVolFn g_orig_set = NULL;
 static SetVolFn g_orig_set_stream = NULL;
 static PercToAmpFn g_orig_perc_to_amp = NULL;
-static ConnectUserFn g_orig_connect = NULL;
-static ConnValueFn g_orig_conn_vol = NULL;
-static ConnValueFn g_conn_gain = NULL;
 
 static ConnectUserFn g_orig_media_connect = NULL;
 static ConnValueFn g_orig_media_vol = NULL;
@@ -296,28 +247,6 @@ static void on_home_reply(void* slot, const uint8_t* bytes, size_t len) {
     memcpy(qb->buf, bytes, n);
     qb->buf[n] = '\0';
     qb->len = n;
-}
-
-static bool check_sig_n(uintptr_t base, size_t img_size, uintptr_t rva, const uint8_t* sig, size_t slen) {
-    if (rva + slen > img_size) return false;
-    return memcmp((const void*)(base + rva), sig, slen) == 0;
-}
-
-static bool check_sig16(uintptr_t addr, const uint8_t sig[16]) {
-    if (addr < g_base) return false;
-    return check_sig_n(g_base, g_img_size, addr - g_base, sig, 16);
-}
-
-static bool resolve_image(void) {
-    HMODULE mod = GetModuleHandleW(NULL);
-    if (!mod) return false;
-    g_base = (uintptr_t)mod;
-    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)g_base;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(g_base + (uintptr_t)dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-    g_img_size = (size_t)nt->OptionalHeader.SizeOfImage;
-    return g_img_size > 0x100000;
 }
 
 static void init_storage_path(void) {
@@ -560,20 +489,6 @@ static void apply_volume_boost(uintptr_t self, const uint8_t* ptr, size_t len,
     }
 }
 
-static void connect_detour(uintptr_t self, const uint8_t* ptr, size_t len,
-                           uintptr_t ssrc, uintptr_t video_ptr, uintptr_t videos_len,
-                           uintptr_t flag, float volume) {
-    float boost = lookup_effective_boost(ptr, len, volume, 0);
-    g_orig_connect(self, ptr, len, ssrc, video_ptr, videos_len, flag, volume);
-    apply_connect_boost(self, ptr, len, 0, boost, g_conn_gain, "conn");
-}
-
-static void volume_detour(uintptr_t self, const uint8_t* ptr, size_t len, float volume) {
-    float boost = lookup_effective_boost(ptr, len, volume, 0);
-    g_orig_conn_vol(self, ptr, len, volume);
-    apply_volume_boost(self, ptr, len, 0, volume, boost, g_conn_gain, "vol");
-}
-
 static void media_connect_detour(uintptr_t self, const uint8_t* ptr, size_t len,
                                  uintptr_t ssrc, uintptr_t video_ptr, uintptr_t videos_len,
                                  uintptr_t flag, float volume) {
@@ -590,18 +505,23 @@ static void media_volume_detour(uintptr_t self, const uint8_t* ptr, size_t len, 
     apply_volume_boost(self, ptr, len, is_stream, volume, boost, g_media_gain, "mvol");
 }
 
-static bool patch_single_clamp_byte(uintptr_t base, size_t img_size, uintptr_t sig_rva,
-                                    const uint8_t sig[16], uint8_t new_opcode) {
-    if (!base || sig_rva + 16 > img_size) return false;
-    const uint8_t* code = (const uint8_t*)(base + sig_rva);
-    for (size_t i = 0; i < 16; i++) {
-        if (i == 10) {
-            if (code[i] != 0x5D && code[i] != 0x10) return false;
-        } else if (code[i] != sig[i]) {
-            return false;
-        }
-    }
-    uint8_t* p = (uint8_t*)(base + sig_rva + 10);
+static bool patch_single_clamp_byte(uintptr_t base, size_t img_size, uint32_t clamp_rva,
+                                    uint8_t load_modrm, uint8_t reg_byte, uint8_t new_opcode) {
+    if (!base || (size_t)clamp_rva + 12u > img_size) return false;
+    const uint8_t* code = (const uint8_t*)(base + (uintptr_t)clamp_rva);
+    if (code[0] != 0xF3 || code[1] != 0x0F || code[2] != 0x10 || code[3] != load_modrm) return false;
+    if (code[8] != 0xF3 || code[9] != 0x0F || code[11] != reg_byte) return false;
+    if (code[10] != 0x5D && code[10] != 0x10) return false;
+
+    int32_t disp = 0;
+    memcpy(&disp, code + 4, 4);
+    int64_t tgt64 = (int64_t)clamp_rva + 8LL + (int64_t)disp;
+    if (tgt64 < 0 || (uint64_t)tgt64 + 4ULL > (uint64_t)img_size) return false;
+    uint32_t cval = 0;
+    memcpy(&cval, (const void*)(base + (uintptr_t)tgt64), 4);
+    if (cval != 0x41200000u) return false;
+
+    uint8_t* p = (uint8_t*)(base + (uintptr_t)clamp_rva + 10u);
     if (*p == new_opcode) return true;
     DWORD old_prot = 0;
     if (!VirtualProtect(p, 1, PAGE_EXECUTE_READWRITE, &old_prot)) return false;
@@ -618,19 +538,19 @@ static void apply_media_clamp_patches(uintptr_t base, size_t img_size, int unloc
         return;
     }
     uint8_t op = unlock ? 0x10 : 0x5D;
-    bool ok0 = patch_single_clamp_byte(base, img_size, (uintptr_t)MEDIA_SRC_CLAMP_RVA, g_sig_src_clamp, op);
-    bool ok1 = patch_single_clamp_byte(base, img_size, (uintptr_t)MEDIA_MIX_CLAMP1_RVA, g_sig_mix_clamp1, op);
-    bool ok2 = patch_single_clamp_byte(base, img_size, (uintptr_t)MEDIA_MIX_CLAMP2_RVA, g_sig_mix_clamp2, op);
+    bool ok0 = patch_single_clamp_byte(base, img_size, g_media_scan.src_clamp,  0x05, 0xC2, op);
+    bool ok1 = patch_single_clamp_byte(base, img_size, g_media_scan.mix_clamp1, 0x05, 0xC1, op);
+    bool ok2 = patch_single_clamp_byte(base, img_size, g_media_scan.mix_clamp2, 0x35, 0xF1, op);
     if (unlock) {
         if (ok0 && ok1 && ok2) {
             InterlockedExchange(&g_mix_patched, 1);
-            sb_log(2, "volume-booster v1.2.0: unlocked 10x clamps in discord_media_core.dll");
+            sb_log(2, "volume-booster v2.0.0: unlocked 10x clamps in discord_media_core.dll");
         } else {
-            if (ok0) patch_single_clamp_byte(base, img_size, (uintptr_t)MEDIA_SRC_CLAMP_RVA, g_sig_src_clamp, 0x5D);
-            if (ok1) patch_single_clamp_byte(base, img_size, (uintptr_t)MEDIA_MIX_CLAMP1_RVA, g_sig_mix_clamp1, 0x5D);
-            if (ok2) patch_single_clamp_byte(base, img_size, (uintptr_t)MEDIA_MIX_CLAMP2_RVA, g_sig_mix_clamp2, 0x5D);
+            if (ok0) patch_single_clamp_byte(base, img_size, g_media_scan.src_clamp,  0x05, 0xC2, 0x5D);
+            if (ok1) patch_single_clamp_byte(base, img_size, g_media_scan.mix_clamp1, 0x05, 0xC1, 0x5D);
+            if (ok2) patch_single_clamp_byte(base, img_size, g_media_scan.mix_clamp2, 0x35, 0xF1, 0x5D);
             InterlockedExchange(&g_mix_patched, 0);
-            sb_log(1, "volume-booster v1.2.0: mixer clamp patch skipped (fallback max 10x)");
+            sb_log(1, "volume-booster v2.0.0: mixer clamp patch skipped (fallback max 10x)");
         }
     } else {
         InterlockedExchange(&g_mix_patched, 0);
@@ -645,41 +565,63 @@ static void try_hook_media_core(void) {
     if (InterlockedCompareExchange(&g_media_hooked, 0, 0) == 0) {
         HMODULE mod = GetModuleHandleW(L"discord_media_core.dll");
         if (mod) {
-            uintptr_t base = (uintptr_t)mod;
-            const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
-            if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
-                const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(base + (uintptr_t)dos->e_lfanew);
-                if (nt->Signature == IMAGE_NT_SIGNATURE) {
-                    size_t img_size = (size_t)nt->OptionalHeader.SizeOfImage;
-                    static const uint8_t sig_muser[16] = {
-                        0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xD8
-                    };
-                    static const uint8_t sig_mvol[16] = {
-                        0x56,0x57,0x53,0x48,0x83,0xEC,0x20,0x0F,0x28,0xC3,0x4C,0x89,0xC6,0x48,0x89,0xD7
-                    };
-                    static const uint8_t sig_mgain[12] = {
-                        0x48,0x8B,0x89,0xA0,0x00,0x00,0x00,0x48,0x83,0xC1,0x10,0xE9
-                    };
-                    if (check_sig_n(base, img_size, (uintptr_t)MEDIA_CONN_USER_RVA, sig_muser, sizeof(sig_muser)) &&
-                        check_sig_n(base, img_size, (uintptr_t)MEDIA_CONN_VOL_RVA, sig_mvol, sizeof(sig_mvol)) &&
-                        check_sig_n(base, img_size, (uintptr_t)MEDIA_CONN_GAIN_RVA, sig_mgain, sizeof(sig_mgain))) {
-                        g_media_base = base;
-                        g_media_img_size = img_size;
-                        g_media_gain = (ConnValueFn)(base + (uintptr_t)MEDIA_CONN_GAIN_RVA);
-                        void* orig = NULL;
-                        if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)MEDIA_CONN_USER_RVA), (void*)media_connect_detour, &orig) == 0 && orig) {
-                            g_orig_media_connect = (ConnectUserFn)orig;
-                            orig = NULL;
-                            if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)MEDIA_CONN_VOL_RVA), (void*)media_volume_detour, &orig) == 0 && orig) {
-                                g_orig_media_vol = (ConnValueFn)orig;
-                                apply_media_clamp_patches(base, img_size, 1);
-                                InterlockedExchange(&g_media_hooked, 1);
-                                sb_log(2, "volume-booster v1.2.0: hooked discord_media_core.dll (in-process)");
-                            }
+            SbModule mc_mod;
+            if (!sb_mod_from_hmodule(mod, &mc_mod)) {
+                AcquireSRWLockExclusive(&g_lock);
+                snprintf(g_media_cache_tag, sizeof(g_media_cache_tag), "pe_err");
+                ReleaseSRWLockExclusive(&g_lock);
+                sb_log(1, "volume-booster v2.0.0: discord_media_core.dll PE parse failed");
+                InterlockedExchange(&g_media_hooked, -1);
+            } else {
+                char cbuf[512];
+                size_t clen = 0;
+                bool ok = false;
+                char tag[24];
+                if (sb_cache_get(&g_api, VB_MEDIA_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+                    vb_media_from_json(cbuf, clen, &mc_mod, &g_media_scan)) {
+                    ok = true;
+                    snprintf(tag, sizeof(tag), "hit");
+                } else {
+                    DWORD t0 = GetTickCount();
+                    ok = vb_scan_media(&mc_mod, &g_media_scan);
+                    DWORD dt = GetTickCount() - t0;
+                    if (ok) {
+                        snprintf(tag, sizeof(tag), "%lums", (unsigned long)dt);
+                        if (vb_media_to_json(&g_media_scan, cbuf, sizeof(cbuf)) > 0) {
+                            sb_cache_put(&g_api, VB_MEDIA_CACHE_KEY, cbuf);
                         }
                     } else {
-                        sb_log(1, "volume-booster v1.2.0: discord_media_core.dll signature mismatch");
-                        InterlockedExchange(&g_media_hooked, -1);
+                        snprintf(tag, sizeof(tag), "fail");
+                    }
+                }
+                AcquireSRWLockExclusive(&g_lock);
+                snprintf(g_media_cache_tag, sizeof(g_media_cache_tag), "%s", tag);
+                ReleaseSRWLockExclusive(&g_lock);
+
+                if (!ok) {
+                    sb_log(1, "volume-booster v2.0.0: discord_media_core.dll scan failed");
+                    InterlockedExchange(&g_media_hooked, -1);
+                } else {
+                    uintptr_t base = (uintptr_t)mod;
+                    size_t img_size = (size_t)mc_mod.size_of_image;
+                    g_media_base = base;
+                    g_media_img_size = img_size;
+                    g_media_gain = (ConnValueFn)(base + (uintptr_t)g_media_scan.conn_gain);
+                    void* orig = NULL;
+                    if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_media_scan.conn_user),
+                                   (void*)media_connect_detour, &orig) == 0 && orig) {
+                        g_orig_media_connect = (ConnectUserFn)orig;
+                        orig = NULL;
+                        if (g_api.hook(g_api.context, (void*)(base + (uintptr_t)g_media_scan.conn_vol),
+                                       (void*)media_volume_detour, &orig) == 0 && orig) {
+                            g_orig_media_vol = (ConnValueFn)orig;
+                            apply_media_clamp_patches(base, img_size, 1);
+                            InterlockedExchange(&g_media_hooked, 1);
+                            char msg[128];
+                            snprintf(msg, sizeof(msg),
+                                     "volume-booster v2.0.0: hooked discord_media_core.dll (c=%s)", tag);
+                            sb_log(2, msg);
+                        }
                     }
                 }
             }
@@ -704,53 +646,57 @@ static DWORD WINAPI media_watch_thread(LPVOID param) {
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (!api || api->version < 1) return -1;
     g_api = *api;
-    if (!resolve_image()) return -2;
 
-    static const uint8_t sig_menu[16]     = {0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0x18};
-    static const uint8_t sig_builder[16]  = {0x55,0x41,0x56,0x56,0x57,0x53,0x48,0x81,0xEC,0x10,0x01,0x00,0x00,0x48,0x8D,0xAC};
-    static const uint8_t sig_slider[16]   = {0x48,0x83,0xEC,0x48,0x0F,0x28,0xC1,0xF3,0x0F,0xC2,0xC1,0x03,0x0F,0x28,0xE0,0x0F};
-    static const uint8_t sig_get[16]      = {0x55,0x56,0x57,0x48,0x83,0xEC,0x60,0x48,0x8D,0x6C,0x24,0x60,0x0F,0x29,0x75,0xF0};
-    static const uint8_t sig_get_st[16]   = {0x55,0x56,0x57,0x48,0x83,0xEC,0x60,0x48,0x8D,0x6C,0x24,0x60,0x0F,0x29,0x75,0xF0};
-    static const uint8_t sig_set[16]      = {0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xD8};
-    static const uint8_t sig_set_st[16]   = {0x55,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xC8};
-    static const uint8_t sig_perc[16]     = {0x48,0x83,0xEC,0x28,0x0F,0x28,0xC8,0x0F,0x57,0xC0,0x0F,0x2E,0xC1,0x73,0x5D,0xF3};
-    static const uint8_t sig_cuser[16]    = {0x55,0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x53,0x48,0x81,0xEC,0xC0,0x00,0x00};
-    static const uint8_t sig_cvol[16]     = {0x56,0x57,0x48,0x81,0xEC,0xA8,0x00,0x00,0x00,0x0F,0x29,0xB4,0x24,0x90,0x00,0x00};
-    static const uint8_t sig_cgain[16]    = {0x56,0x57,0x48,0x81,0xEC,0xA8,0x00,0x00,0x00,0x0F,0x29,0xB4,0x24,0x90,0x00,0x00};
+    HMODULE h_exe = GetModuleHandleW(NULL);
+    SbModule exe_mod;
+    if (!h_exe || !sb_mod_from_hmodule(h_exe, &exe_mod) || exe_mod.size_of_image <= 0x100000u) {
+        return -2;
+    }
+    g_base = (uintptr_t)h_exe;
+    g_img_size = (size_t)exe_mod.size_of_image;
 
-    uintptr_t p_menu    = g_base + (uintptr_t)MENU_RVA;
-    uintptr_t p_bstart  = g_base + (uintptr_t)BUILDER_START_RVA;
-    uintptr_t p_bend    = g_base + (uintptr_t)BUILDER_END_RVA;
-    uintptr_t p_slider  = g_base + (uintptr_t)SLIDER_RVA;
-    uintptr_t p_get     = g_base + (uintptr_t)GET_RVA;
-    uintptr_t p_get_st  = g_base + (uintptr_t)GET_STREAM_VOL_RVA;
-    uintptr_t p_set     = g_base + (uintptr_t)SET_RVA;
-    uintptr_t p_set_st  = g_base + (uintptr_t)SET_STREAM_VOL_RVA;
-    uintptr_t p_perc    = g_base + (uintptr_t)PERC_TO_AMP_RVA;
-    uintptr_t p_cuser   = g_base + (uintptr_t)CONN_USER_RVA;
-    uintptr_t p_cvol    = g_base + (uintptr_t)CONN_VOL_RVA;
-    uintptr_t p_cgain   = g_base + (uintptr_t)CONN_GAIN_RVA;
+    char cbuf[1024];
+    size_t clen = 0;
+    bool ok = false;
+    char exe_tag[24];
+    if (sb_cache_get(&g_api, VB_EXE_CACHE_KEY, cbuf, sizeof(cbuf), &clen) &&
+        vb_exe_from_json(cbuf, clen, &exe_mod, &g_exe_scan)) {
+        ok = true;
+        snprintf(exe_tag, sizeof(exe_tag), "hit");
+    } else {
+        DWORD t0 = GetTickCount();
+        ok = vb_scan_exe(&exe_mod, &g_exe_scan);
+        DWORD dt = GetTickCount() - t0;
+        if (ok) {
+            snprintf(exe_tag, sizeof(exe_tag), "%lums", (unsigned long)dt);
+            if (vb_exe_to_json(&g_exe_scan, cbuf, sizeof(cbuf)) > 0) {
+                sb_cache_put(&g_api, VB_EXE_CACHE_KEY, cbuf);
+            }
+        } else {
+            snprintf(exe_tag, sizeof(exe_tag), "fail");
+        }
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    snprintf(g_exe_cache_tag, sizeof(g_exe_cache_tag), "%s", exe_tag);
+    ReleaseSRWLockExclusive(&g_lock);
 
-    if (!check_sig16(p_menu, sig_menu) ||
-        !check_sig16(p_bstart, sig_builder) ||
-        !check_sig16(p_slider, sig_slider) ||
-        !check_sig16(p_get, sig_get) ||
-        !check_sig16(p_get_st, sig_get_st) ||
-        !check_sig16(p_set, sig_set) ||
-        !check_sig16(p_set_st, sig_set_st) ||
-        !check_sig16(p_perc, sig_perc)) {
-        sb_log(0, "volume-booster v1.2.0: binary signature mismatch (Discord updated?)");
+    if (!ok) {
+        sb_log(0, "volume-booster v2.0.0: Discord.exe scan failed");
         return -3;
     }
 
-    bool have_legacy_conn =
-        check_sig16(p_cuser, sig_cuser) &&
-        check_sig16(p_cvol, sig_cvol) &&
-        check_sig16(p_cgain, sig_cgain);
+    uintptr_t p_menu    = g_base + (uintptr_t)g_exe_scan.menu_func;
+    uintptr_t p_bstart  = g_base + (uintptr_t)g_exe_scan.builder_beg;
+    uintptr_t p_bend    = g_base + (uintptr_t)g_exe_scan.builder_end;
+    uintptr_t p_slider  = g_base + (uintptr_t)g_exe_scan.slider_new;
+    uintptr_t p_get     = g_base + (uintptr_t)g_exe_scan.get_vol;
+    uintptr_t p_get_st  = g_base + (uintptr_t)g_exe_scan.get_stream_vol;
+    uintptr_t p_set     = g_base + (uintptr_t)g_exe_scan.set_vol;
+    uintptr_t p_set_st  = g_base + (uintptr_t)g_exe_scan.set_stream_vol;
+    uintptr_t p_perc    = g_base + (uintptr_t)g_exe_scan.perc_to_amp;
 
     g_builder_start = p_bstart;
     g_builder_end = p_bend;
-    g_conn_gain = have_legacy_conn ? (ConnValueFn)p_cgain : NULL;
 
     init_storage_path();
     AcquireSRWLockExclusive(&g_lock);
@@ -788,18 +734,6 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     g_orig_set_stream = (SetVolFn)orig;
 
     int hooks_installed = 7;
-    if (have_legacy_conn) {
-        orig = NULL;
-        if (g_api.hook(g_api.context, (void*)p_cuser, (void*)connect_detour, &orig) == 0 && orig) {
-            g_orig_connect = (ConnectUserFn)orig;
-            hooks_installed++;
-        }
-        orig = NULL;
-        if (g_api.hook(g_api.context, (void*)p_cvol, (void*)volume_detour, &orig) == 0 && orig) {
-            g_orig_conn_vol = (ConnValueFn)orig;
-            hooks_installed++;
-        }
-    }
 
     InterlockedExchange(&g_live, 1);
 
@@ -809,10 +743,15 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
         if (th) CloseHandle(th);
     }
 
-    char msg[192];
+    char mc_tag[24];
+    AcquireSRWLockShared(&g_lock);
+    snprintf(mc_tag, sizeof(mc_tag), "%s", g_media_cache_tag);
+    ReleaseSRWLockShared(&g_lock);
+
+    char msg[224];
     snprintf(msg, sizeof(msg),
-             "volume-booster v1.2.0: ready (%d hooks, media=%d, mix=%d, loaded u=%zu s=%zu)",
-             hooks_installed,
+             "volume-booster v2.0.0: ready (c=%s/%s %d hooks, media=%d, mix=%d, loaded u=%zu s=%zu)",
+             exe_tag, mc_tag, hooks_installed,
              InterlockedCompareExchange(&g_media_hooked, 0, 0) > 0,
              InterlockedCompareExchange(&g_mix_patched, 0, 0) != 0,
              u_cnt, s_cnt);
@@ -875,14 +814,17 @@ __declspec(dllexport) void vb_status(const uint8_t* arg, size_t len, SunbirdRepl
     count_boosts_locked(&u_cnt, &s_cnt);
     char diag[128];
     snprintf(diag, sizeof(diag), "%s", g_last_diag);
+    char exe_tag[24], mc_tag[24];
+    snprintf(exe_tag, sizeof(exe_tag), "%s", g_exe_cache_tag);
+    snprintf(mc_tag, sizeof(mc_tag), "%s", g_media_cache_tag);
     ReleaseSRWLockShared(&g_lock);
 
     int media_ok = InterlockedCompareExchange(&g_media_hooked, 0, 0) > 0;
     int mix_ok = InterlockedCompareExchange(&g_mix_patched, 0, 0) != 0;
-    char out[256];
+    char out[320];
     snprintf(out, sizeof(out),
-             "v1.2.0 on=%d st=%d max=%.0f%% hooks=%d%d%d%d%d%d%d media=%d mix=%d u=%zu s=%zu | %s",
-             en, streams, (double)(VOL_CAP * mult),
+             "v2.0.0 c=%s/%s on=%d st=%d max=%.0f%% hooks=%d%d%d%d%d%d%d media=%d mix=%d u=%zu s=%zu | %s",
+             exe_tag, mc_tag, en, streams, (double)(VOL_CAP * mult),
              g_orig_menu != NULL, g_orig_slider != NULL, g_orig_get != NULL,
              g_orig_get_stream != NULL, g_orig_set != NULL, g_orig_set_stream != NULL,
              g_orig_perc_to_amp != NULL, media_ok, mix_ok, u_cnt, s_cnt, diag);

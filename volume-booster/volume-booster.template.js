@@ -1,5 +1,5 @@
 // @description Allows setting user voice & stream volume above 200% (up to 200% * multiplier, perceptual dB boost like Vencord VolumeBooster)
-// @version 1.2.0
+// @version 2.0.0
 // @author Shamil
 // @platform windows-x86_64
 // @permissions native
