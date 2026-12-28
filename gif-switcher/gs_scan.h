@@ -3,16 +3,17 @@
 
 #include "sb_scan.h"
 
-#define GS_SCAN_VER  1u
-#define GS_CACHE_KEY "gs_scan_v1"
+#define GS_SCAN_VER  2u
+#define GS_CACHE_KEY "gs_scan_v2"
 
 typedef struct GsScan {
     uint32_t ver;
     uint32_t tds;
     uint32_t img_size;
 
-    /* Hook target */
-    uint32_t search_bar;
+    /* Hook target: locate::gpui::gpui.div_child_div + return site after call search_bar in gif_picker::render */
+    uint32_t div_child_div;
+    uint32_t sb_child_ret;
 
     /* GPUI symbols */
     uint32_t caller_loc;
@@ -42,6 +43,7 @@ typedef struct GsScan {
     uint32_t overflow_x;
     uint32_t gap[2];
     uint32_t padding[4];
+    uint32_t size[2];
     uint32_t min_size[2];
     uint32_t border_widths[4];
     uint32_t corner_radii[4];
@@ -65,7 +67,7 @@ static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
     if (s->ver != GS_SCAN_VER) return false;
     if (s->tds != mod->timestamp || s->img_size != mod->size_of_image) return false;
 
-    if (!sb_in_text(mod, s->search_bar)) return false;
+    if (!sb_in_text(mod, s->div_child_div) || !sb_in_text(mod, s->sb_child_ret)) return false;
     if (!sb_in_rdata(mod, s->caller_loc) ||
         !sb_in_text(mod, s->div_new) ||
         !sb_in_text(mod, s->div_flex) ||
@@ -87,7 +89,8 @@ static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
         s->text_color + 20u > s->style_bytes || s->font_size + 8u > s->style_bytes ||
         s->line_height + 8u > s->style_bytes || s->font_weight + 8u > s->style_bytes ||
         s->mouse_cursor >= s->style_bytes || s->overflow_x >= s->style_bytes ||
-        s->gap[0] + 8u > s->style_bytes || s->min_size[0] + 8u > s->style_bytes ||
+        s->gap[0] + 8u > s->style_bytes || s->size[0] + 8u > s->style_bytes ||
+        s->size[1] + 8u > s->style_bytes || s->min_size[0] + 8u > s->style_bytes ||
         s->padding[3] + 8u > s->style_bytes || s->border_widths[3] + 8u > s->style_bytes ||
         s->corner_radii[3] + 8u > s->style_bytes) {
         return false;
@@ -103,8 +106,10 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     size_t ok_s = 0, ok_e = 0;
     uint64_t v = 0;
 
-    /* 1. Hook target: gif_picker::gif_picker.search_bar */
-    if (!sb_loc_get_rva(loc, mod, "gif_picker::gif_picker", "search_bar", &out->search_bar)) return false;
+    /* 1. gif_picker::gif_picker.render & search_bar */
+    uint32_t render_rva = 0, sb_rva = 0;
+    if (!sb_loc_get_rva(loc, mod, "gif_picker::gif_picker", "render", &render_rva)) return false;
+    if (!sb_loc_get_rva(loc, mod, "gif_picker::gif_picker", "search_bar", &sb_rva)) return false;
 
     /* 2. GPUI functions */
     if (!sb_loc_get_ok(loc, "locate::gpui::gpui", &ok_s, &ok_e)) return false;
@@ -114,7 +119,27 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     if (!sb_json_get_u64(loc->buf, ok_s, ok_e, "div_style_mut", &v) || !gs_va_to_rva(loc, mod, v, &out->div_style_mut)) return false;
     if (!sb_json_get_u64(loc->buf, ok_s, ok_e, "div_into_any", &v) || !gs_va_to_rva(loc, mod, v, &out->div_into_any)) return false;
     if (!sb_json_get_u64(loc->buf, ok_s, ok_e, "div_push_any", &v) || !gs_va_to_rva(loc, mod, v, &out->div_push_any)) return false;
+    if (!sb_json_get_u64(loc->buf, ok_s, ok_e, "div_child_div", &v) || !gs_va_to_rva(loc, mod, v, &out->div_child_div)) return false;
     if (!sb_json_get_u64(loc->buf, ok_s, ok_e, "str_into_any", &v) || !gs_va_to_rva(loc, mod, v, &out->str_into_any)) return false;
+
+    /* Find the call to div_child_div right after call search_bar inside gif_picker::render */
+    uint32_t fn_beg = 0, fn_end = 0;
+    if (!sb_find_func(mod, render_rva, &fn_beg, &fn_end)) return false;
+    SbCall calls[768];
+    size_t ncalls = sb_list_calls(mod, fn_beg, fn_end, calls, 768, false);
+    bool found_ret = false;
+    for (size_t i = 0; i < ncalls; i++) {
+        if (calls[i].target_rva != sb_rva) continue;
+        for (size_t j = i + 1; j < ncalls && calls[j].site_rva - calls[i].site_rva <= 0x80u; j++) {
+            if (calls[j].target_rva == out->div_child_div) {
+                out->sb_child_ret = calls[j].site_rva + 5u;
+                found_ret = true;
+                break;
+            }
+        }
+        break;
+    }
+    if (!found_ret) return false;
 
     /* 3. GPUI layout offsets */
     if (!sb_loc_get_ok(loc, "gpui_layout::gpui_layouts", &ok_s, &ok_e)) return false;
@@ -143,6 +168,8 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     size_t a2[2] = {0}, a4[4] = {0};
     if (!sb_json_get_u64_arr(loc->buf, ss, se, "gap", a2, 2)) return false;
     out->gap[0] = (uint32_t)a2[0]; out->gap[1] = (uint32_t)a2[1];
+    if (!sb_json_get_u64_arr(loc->buf, ss, se, "size", a2, 2)) return false;
+    out->size[0] = (uint32_t)a2[0]; out->size[1] = (uint32_t)a2[1];
     if (!sb_json_get_u64_arr(loc->buf, ss, se, "min_size", a2, 2)) return false;
     out->min_size[0] = (uint32_t)a2[0]; out->min_size[1] = (uint32_t)a2[1];
     if (!sb_json_get_u64_arr(loc->buf, ss, se, "padding", a4, 4)) return false;
@@ -173,22 +200,22 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
 static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
     if (!s || !buf || cap < 1024u) return 0;
     int n = snprintf(buf, cap,
-        "{\"ver\":%u,\"tds\":%u,\"img_size\":%u,\"sb\":%u,"
+        "{\"ver\":%u,\"tds\":%u,\"img_size\":%u,\"dcd\":%u,\"scr\":%u,"
         "\"cl\":%u,\"dn\":%u,\"df\":%u,\"sm\":%u,\"ia\":%u,\"pa\":%u,\"sa\":%u,"
         "\"dsz\":%u,\"dch\":%u,\"din\":%u,\"stb\":%u,"
         "\"ai\":%u,\"jc\":%u,\"fg\":%u,\"fs\":%u,\"bg\":%u,\"bc\":%u,\"tc\":%u,"
         "\"fz\":%u,\"lh\":%u,\"fw\":%u,\"mc\":%u,\"ox\":%u,"
-        "\"g0\":%u,\"g1\":%u,\"m0\":%u,\"m1\":%u,"
+        "\"g0\":%u,\"g1\":%u,\"s0\":%u,\"s1\":%u,\"m0\":%u,\"m1\":%u,"
         "\"p0\":%u,\"p1\":%u,\"p2\":%u,\"p3\":%u,"
         "\"b0\":%u,\"b1\":%u,\"b2\":%u,\"b3\":%u,"
         "\"r0\":%u,\"r1\":%u,\"r2\":%u,\"r3\":%u,"
         "\"hh\":%u,\"lg\":%u,\"md\":%u}",
-        s->ver, s->tds, s->img_size, s->search_bar,
+        s->ver, s->tds, s->img_size, s->div_child_div, s->sb_child_ret,
         s->caller_loc, s->div_new, s->div_flex, s->div_style_mut, s->div_into_any, s->div_push_any, s->str_into_any,
         s->div_size, s->div_children, s->div_interactivity, s->style_bytes,
         s->align_items, s->justify_content, s->flex_grow, s->flex_shrink, s->background, s->border_color, s->text_color,
         s->font_size, s->line_height, s->font_weight, s->mouse_cursor, s->overflow_x,
-        s->gap[0], s->gap[1], s->min_size[0], s->min_size[1],
+        s->gap[0], s->gap[1], s->size[0], s->size[1], s->min_size[0], s->min_size[1],
         s->padding[0], s->padding[1], s->padding[2], s->padding[3],
         s->border_widths[0], s->border_widths[1], s->border_widths[2], s->border_widths[3],
         s->corner_radii[0], s->corner_radii[1], s->corner_radii[2], s->corner_radii[3],
@@ -201,14 +228,14 @@ static inline bool gs_scan_from_json(const char* s, size_t len, const SbModule* 
     if (!s || len == 0 || !mod) return false;
     uint64_t v = 0;
     #define GS_J(k, field) do { if (!sb_json_get_u64(s, 0, len, (k), &v)) return false; out->field = (uint32_t)v; } while (0)
-    GS_J("ver", ver); GS_J("tds", tds); GS_J("img_size", img_size); GS_J("sb", search_bar);
+    GS_J("ver", ver); GS_J("tds", tds); GS_J("img_size", img_size); GS_J("dcd", div_child_div); GS_J("scr", sb_child_ret);
     GS_J("cl", caller_loc); GS_J("dn", div_new); GS_J("df", div_flex); GS_J("sm", div_style_mut);
     GS_J("ia", div_into_any); GS_J("pa", div_push_any); GS_J("sa", str_into_any);
     GS_J("dsz", div_size); GS_J("dch", div_children); GS_J("din", div_interactivity); GS_J("stb", style_bytes);
     GS_J("ai", align_items); GS_J("jc", justify_content); GS_J("fg", flex_grow); GS_J("fs", flex_shrink);
     GS_J("bg", background); GS_J("bc", border_color); GS_J("tc", text_color);
     GS_J("fz", font_size); GS_J("lh", line_height); GS_J("fw", font_weight); GS_J("mc", mouse_cursor); GS_J("ox", overflow_x);
-    GS_J("g0", gap[0]); GS_J("g1", gap[1]); GS_J("m0", min_size[0]); GS_J("m1", min_size[1]);
+    GS_J("g0", gap[0]); GS_J("g1", gap[1]); GS_J("s0", size[0]); GS_J("s1", size[1]); GS_J("m0", min_size[0]); GS_J("m1", min_size[1]);
     GS_J("p0", padding[0]); GS_J("p1", padding[1]); GS_J("p2", padding[2]); GS_J("p3", padding[3]);
     GS_J("b0", border_widths[0]); GS_J("b1", border_widths[1]); GS_J("b2", border_widths[2]); GS_J("b3", border_widths[3]);
     GS_J("r0", corner_radii[0]); GS_J("r1", corner_radii[1]); GS_J("r2", corner_radii[2]); GS_J("r3", corner_radii[3]);

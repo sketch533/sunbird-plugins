@@ -49,9 +49,9 @@ int main(void) {
 #include "gs_scan.h"
 
 #define PHASE_BUBBLE     0u
-#define ALIGN_CENTER     2u
-#define JUSTIFY_CENTER   2u
-#define CURSOR_POINTER   1u
+#define ALIGN_CENTER     4u
+#define JUSTIFY_CENTER   4u
+#define CURSOR_POINTER   5u
 #define OVERFLOW_HIDDEN  1u
 #define W_FULL           0x3F80000000000002ULL
 
@@ -92,7 +92,7 @@ typedef struct {
     const void* pad;
 } RcFnVtbl;
 
-typedef void*    (*SearchBarFn)(RawDiv* sret, void* a1, void* a2);
+typedef RawDiv*  (*DivChildDivFn)(RawDiv* out, RawDiv* parent, RawDiv* child);
 typedef void*    (*DivNewFn)(RawDiv* out, const void* caller_loc);
 typedef void*    (*DivMutFn)(RawDiv* out, RawDiv* div);
 typedef uint8_t* (*DivStyleMutFn)(RawDiv* div);
@@ -107,7 +107,8 @@ static GsScan g_scan;
 static char g_cache_tag[24] = "none";
 static volatile LONG g_live = 0;
 
-static SearchBarFn   g_orig_search_bar = NULL;
+static DivChildDivFn g_orig_div_child_div = NULL;
+static uintptr_t     g_sb_child_ret_va    = 0;
 static const void*   g_caller_loc      = NULL;
 static DivNewFn      g_div_new         = NULL;
 static DivMutFn      g_div_flex        = NULL;
@@ -236,19 +237,16 @@ static void attach_mouse_down(RawDiv* div, uintptr_t tag) {
     vec->len++;
 }
 
-static void* search_bar_detour(RawDiv* sret, void* a1, void* a2) {
-    RawDiv inner;
-    memset(&inner, 0, sizeof(inner));
-    g_orig_search_bar(&inner, a1, a2);
-
-    if (InterlockedCompareExchange(&g_live, 0, 0) == 0 ||
-        InterlockedCompareExchange(&g_cfg_show_bar, 0, 0) == 0 || !sret) {
-        if (sret) memcpy(sret, &inner, g_scan.div_size);
-        return sret;
+static RawDiv* div_child_div_detour(RawDiv* out, RawDiv* parent, RawDiv* child) {
+    if ((uintptr_t)__builtin_return_address(0) != g_sb_child_ret_va ||
+        InterlockedCompareExchange(&g_live, 0, 0) == 0 ||
+        InterlockedCompareExchange(&g_cfg_show_bar, 0, 0) == 0 ||
+        !child) {
+        return g_orig_div_child_div(out, parent, child);
     }
 
     /* Let the native search input expand to fill all space left of the switcher bar */
-    uint8_t* ist = g_div_style_mut(&inner);
+    uint8_t* ist = g_div_style_mut(child);
     if (ist) {
         st_put_float_opt(ist, g_scan.flex_grow, 1.0f);
         st_put_float_opt(ist, g_scan.flex_shrink, 1.0f);
@@ -262,12 +260,13 @@ static void* search_bar_detour(RawDiv* sret, void* a1, void* a2) {
     g_div_flex(&row, &d0);
     uint8_t* rst = g_div_style_mut(&row);
     if (rst) {
+        st_put_u64(rst, g_scan.size[0], W_FULL);
         st_put_u64(rst, g_scan.min_size[0], gpui_px(0.0f));
         st_put_float_opt(rst, g_scan.flex_grow, 1.0f);
         st_put_u8(rst, g_scan.align_items, ALIGN_CENTER);
         st_put_u64(rst, g_scan.gap[0], gpui_px(6.0f));
     }
-    push_div_child(&row, &inner);
+    push_div_child(&row, child);
 
     /* Segmented switcher bar: [ Tenor | Giphy | Klipy ] */
     static const float k_bar_bg[4]     = { 220.0f / 360.0f, 0.08f, 0.09f, 1.0f };
@@ -329,9 +328,8 @@ static void* search_bar_detour(RawDiv* sret, void* a1, void* a2) {
     }
 
     push_div_child(&row, &bar);
-    memcpy(sret, &row, g_scan.div_size);
     InterlockedIncrement64(&g_stat_renders);
-    return sret;
+    return g_orig_div_child_div(out, parent, &row);
 }
 
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
@@ -341,7 +339,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.0: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.2: PE parse failed");
         return -2;
     }
 
@@ -356,7 +354,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.0: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.2: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -374,7 +372,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.0: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.2: locator scan failed");
         return -3;
     }
 
@@ -389,17 +387,20 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     g_is_hovered    = (IsHoveredFn)(base + (uintptr_t)g_scan.hitbox_is_hovered);
     g_listener_grow = (VecGrowFn)(base + (uintptr_t)g_scan.listener_grow);
 
+    g_sb_child_ret_va = (uintptr_t)base + (uintptr_t)g_scan.sb_child_ret;
+
     void* orig = NULL;
-    void* target = (void*)(base + (uintptr_t)g_scan.search_bar);
-    if (g_api.hook(g_api.context, target, (void*)search_bar_detour, &orig) != 0 || !orig) {
-        sb_log(0, "gif-switcher v1.0.0: failed to hook search_bar");
+    void* target = (void*)(base + (uintptr_t)g_scan.div_child_div);
+    if (g_api.hook(g_api.context, target, (void*)div_child_div_detour, &orig) != 0 || !orig) {
+        sb_log(0, "gif-switcher v1.0.2: failed to hook div_child_div");
         return -4;
     }
-    g_orig_search_bar = (SearchBarFn)orig;
+    g_orig_div_child_div = (DivChildDivFn)orig;
 
     InterlockedExchange(&g_live, 1);
     char msg[160];
-    snprintf(msg, sizeof(msg), "gif-switcher v1.0.0: ready (c=%s sb=0x%08X)", tag, g_scan.search_bar);
+    snprintf(msg, sizeof(msg), "gif-switcher v1.0.2: ready (c=%s dcd=0x%08X scr=0x%08X)",
+             tag, g_scan.div_child_div, g_scan.sb_child_ret);
     sb_log(2, msg);
     return 0;
 }
@@ -439,9 +440,9 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
     char out[224];
     snprintf(out, sizeof(out),
-             "v1.0.0 c=%s hook=%d show=%ld prov=%s renders=%lld clicks=%lld",
+             "v1.0.2 c=%s hook=%d show=%ld prov=%s renders=%lld clicks=%lld",
              g_cache_tag,
-             g_orig_search_bar != NULL,
+             g_orig_div_child_div != NULL,
              (long)show,
              pname,
              (long long)InterlockedCompareExchange64(&g_stat_renders, 0, 0),

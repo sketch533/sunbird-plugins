@@ -1,8 +1,8 @@
 // @description Switch GIF picker between Tenor (v2), Giphy, and Klipy (Discord) with inline picker bar
-// @version 1.0.1
+// @version 1.0.2
 // @author Shamil
 // @platform windows-x86_64
-// @permissions discord-write, http, native
+// @permissions discord-write http native
 
 const NATIVE_SHA256 = "__SHA256__";
 const NATIVE_URL = "__NATIVE_URL__";
@@ -313,6 +313,29 @@ if (phoenix.discord && typeof phoenix.discord.onRequest === "function") {
         return { response: { status: 200, body: items } };
       }
 
+      if (pathname === "/gifs/categories") {
+        stats.trending++;
+        if (prov === "tenor") {
+          const catsData = await tenorFetch("/categories", { type: "featured", locale });
+          const categories = Array.isArray(catsData.tags)
+            ? catsData.tags.map((t) => ({
+                name: String(t.searchterm || t.name || "").replace(/^#/, ""),
+                src: String(t.image || ""),
+              })).filter((c) => c.name && c.src)
+            : [];
+          return { response: { status: 200, body: categories } };
+        }
+        const catsData = await giphyFetch("/categories", {});
+        const categories = Array.isArray(catsData.data)
+          ? catsData.data.map((c) => {
+              const g = c.gif || {};
+              const im = (g.images && (g.images.fixed_height || g.images.original)) || {};
+              return { name: String(c.name || ""), src: String(im.url || "") };
+            }).filter((c) => c.name && c.src)
+          : [];
+        return { response: { status: 200, body: categories } };
+      }
+
       if (pathname === "/gifs/trending") {
         stats.trending++;
         if (prov === "tenor") {
@@ -389,25 +412,28 @@ if (phoenix.discord && typeof phoenix.discord.onRequest === "function") {
 try {
   if (phoenix.commands && typeof phoenix.commands.register === "function") {
     const rm = phoenix.commands.register({
-      name: "gif",
+      name: "gifprovider",
       description: "Switch GIF provider (tenor, giphy, klipy) or show status",
       options: [
         { name: "provider", description: "tenor | giphy | klipy", type: "string", required: false },
       ],
-      execute(ctx) {
-        const arg = String((ctx && ctx.options && ctx.options.provider) || "").trim().toLowerCase();
+      execute(args, ctx) {
+        const arg = String(args || (ctx && ctx.options && ctx.options.provider) || "").trim().toLowerCase();
         if (arg === "tenor" || arg === "giphy" || arg === "klipy") {
           setProvider(arg, true);
-          ctx?.reply?.(`Switched GIF provider to **${PROVIDER_LABELS[arg]}**. Re-open the GIF picker to refresh.`);
           return;
         }
-        ctx?.reply?.(getStatusText());
+        const st = getStatusText();
+        if (phoenix.ui && typeof phoenix.ui.toast === "function") {
+          phoenix.ui.toast(st);
+        }
+        phoenix.log.info("[gif-switcher]", st);
       },
     });
     if (typeof rm === "function") cleanups.push(rm);
   }
 } catch (e) {
-  phoenix.log.warn("[gif-switcher] /gif register failed:", e);
+  phoenix.log.warn("[gif-switcher] /gifprovider register failed:", e);
 }
 
 phoenix.onUnload(() => {
@@ -442,7 +468,7 @@ phoenix.onUnload(() => {
         }
       } catch (_) {}
     }, 150);
-    phoenix.log.info(`[gif-switcher] v1.0.1 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
+    phoenix.log.info(`[gif-switcher] v1.0.2 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
   } catch (e) {
     phoenix.log.error("[gif-switcher] native init failed:", e);
   }

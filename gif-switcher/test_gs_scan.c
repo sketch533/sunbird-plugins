@@ -35,7 +35,10 @@ int main(void) {
            ok ? 1 : 0, (unsigned long)dt, mod.timestamp, mod.size_of_image);
 
     check_bool("gs_scan_resolve ok", ok);
-    check_u32("search_bar",           s.search_bar,           0x02EF2615u);
+    check_u32("div_child_div",        s.div_child_div,        0x0CF3E800u);
+    check_u32("sb_child_ret",         s.sb_child_ret,         0x02F3F115u);
+    check_u32("size[0]",              s.size[0],              488u);
+    check_u32("size[1]",              s.size[1],              496u);
     check_u32("div_size",             s.div_size,             0x88u);
     check_u32("div_children",         s.div_children,         64u);
     check_u32("div_interactivity",    s.div_interactivity,    8u);
