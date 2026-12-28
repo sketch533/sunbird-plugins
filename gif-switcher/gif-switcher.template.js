@@ -1,5 +1,5 @@
 // @description Switch GIF picker between Tenor (v2), Giphy, and Klipy (Discord) with inline picker bar
-// @version 1.0.0
+// @version 1.0.1
 // @author Shamil
 // @platform windows-x86_64
 // @permissions discord-write, http, native
@@ -13,9 +13,10 @@ const GIPHY_KEY = "Gc7131jiJuvI7IdN0HZ1D7nh0ow5BU6g";
 
 let tenorCfg = {
   url: "https://tenor.googleapis.com/v2",
-  key: "AIzaSyCZt6SSh5VgVPzD9fhyzG1DprdPRhtoaR4",
+  key: "",
   clientKey: "tenor_web",
 };
+let tenorKeyPromise = null;
 
 let libId = null;
 let pollTimer = null;
@@ -158,31 +159,45 @@ async function httpGetJson(url) {
 }
 
 async function refreshTenorKey() {
-  try {
-    const res = await phoenix.fetch("https://tenor.com/", {
-      method: "GET",
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
-    });
-    const html = typeof res.text === "function" ? await res.text() : String(res.body || "");
-    const m = html.match(/<script\s+id="data"[^>]*>([^<]+)<\/script>/i);
-    if (!m) return false;
-    const cfg = JSON.parse(b64DecodeUtf8(m[1]));
-    if (cfg && cfg.API_V2_KEY && cfg.API_V2_URL) {
-      tenorCfg = {
-        url: String(cfg.API_V2_URL).replace(/\/+$/, ""),
-        key: String(cfg.API_V2_KEY),
-        clientKey: String(cfg.API_V2_CLIENT_KEY || "tenor_web"),
-      };
-      phoenix.log.info("[gif-switcher] refreshed Tenor v2 web key");
-      return true;
+  if (tenorKeyPromise) return tenorKeyPromise;
+  tenorKeyPromise = (async () => {
+    try {
+      const res = await phoenix.fetch("https://tenor.com/", {
+        method: "GET",
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      });
+      const html = typeof res.text === "function" ? await res.text() : String(res.body || "");
+      const m = html.match(/<script\s+id="data"[^>]*>([^<]+)<\/script>/i);
+      if (!m) return false;
+      const cfg = JSON.parse(b64DecodeUtf8(m[1]));
+      if (cfg && cfg.API_V2_KEY && cfg.API_V2_URL) {
+        tenorCfg = {
+          url: String(cfg.API_V2_URL).replace(/\/+$/, ""),
+          key: String(cfg.API_V2_KEY),
+          clientKey: String(cfg.API_V2_CLIENT_KEY || "tenor_web"),
+        };
+        phoenix.log.info("[gif-switcher] loaded Tenor v2 web key");
+        return true;
+      }
+    } catch (e) {
+      phoenix.log.warn("[gif-switcher] Tenor key refresh failed:", e);
     }
-  } catch (e) {
-    phoenix.log.warn("[gif-switcher] Tenor key refresh failed:", e);
+    return false;
+  })();
+  try {
+    return await tenorKeyPromise;
+  } finally {
+    tenorKeyPromise = null;
   }
-  return false;
 }
 
 async function tenorFetch(endpoint, params) {
+  if (!tenorCfg.key) {
+    const ok = await refreshTenorKey();
+    if (!ok || !tenorCfg.key) {
+      throw new Error("Tenor key unavailable");
+    }
+  }
   const buildUrl = () => {
     const qs = [`key=${encodeURIComponent(tenorCfg.key)}`, `client_key=${encodeURIComponent(tenorCfg.clientKey)}`];
     for (const [k, v] of Object.entries(params || {})) {
@@ -408,6 +423,9 @@ phoenix.onUnload(() => {
 
 (async () => {
   activeProvider = normalizeProvider(settings.provider);
+  if (activeProvider === "tenor" && !tenorCfg.key) {
+    refreshTenorKey().catch(() => {});
+  }
   if (!phoenix.native) {
     phoenix.log.info("[gif-switcher] waiting for native permission acceptance...");
     return;
@@ -424,7 +442,7 @@ phoenix.onUnload(() => {
         }
       } catch (_) {}
     }, 150);
-    phoenix.log.info(`[gif-switcher] v1.0.0 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
+    phoenix.log.info(`[gif-switcher] v1.0.1 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
   } catch (e) {
     phoenix.log.error("[gif-switcher] native init failed:", e);
   }
