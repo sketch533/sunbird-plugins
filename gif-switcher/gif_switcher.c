@@ -77,9 +77,9 @@ typedef struct {
 } ListenerSlot;
 
 typedef struct {
-    ListenerSlot* ptr;
-    size_t cap;
-    size_t len;
+    size_t        cap;   /* +0x00 (RawVecInner.cap) */
+    ListenerSlot* ptr;   /* +0x08 (RawVecInner.ptr) */
+    size_t        len;   /* +0x10 (Vec.len) */
 } ListenerVec;
 
 typedef struct {
@@ -107,8 +107,9 @@ static GsScan g_scan;
 static char g_cache_tag[24] = "none";
 static volatile LONG g_live = 0;
 
-static DivChildDivFn g_orig_div_child_div = NULL;
-static uintptr_t     g_sb_child_ret_va    = 0;
+static volatile DivChildDivFn g_orig_div_child_div = NULL;
+static uint32_t               g_sb_ret_cnt         = 0;
+static uintptr_t              g_sb_ret_vas[4]      = {0};
 static const void*   g_caller_loc      = NULL;
 static DivNewFn      g_div_new         = NULL;
 static DivMutFn      g_div_flex        = NULL;
@@ -231,18 +232,24 @@ static void attach_mouse_down(RawDiv* div, uintptr_t tag) {
     if ((uintptr_t)inter < 0x10000ULL) return;
     ListenerVec* vec = (ListenerVec*)(inter + g_scan.mouse_down_listeners);
     if (vec->len == vec->cap) g_listener_grow(vec);
-    if (!vec->ptr) return;
+    if (!vec->ptr || vec->len >= vec->cap) return;
     vec->ptr[vec->len].data = (void*)tag;
     vec->ptr[vec->len].vtbl = (const void*)&g_down_vtbl;
     vec->len++;
 }
 
 static RawDiv* div_child_div_detour(RawDiv* out, RawDiv* parent, RawDiv* child) {
-    if ((uintptr_t)__builtin_return_address(0) != g_sb_child_ret_va ||
+    DivChildDivFn orig = g_orig_div_child_div;
+    uintptr_t ret_va = (uintptr_t)__builtin_return_address(0);
+    bool hit = false;
+    for (uint32_t i = 0; i < g_sb_ret_cnt; i++) {
+        if (ret_va == g_sb_ret_vas[i]) { hit = true; break; }
+    }
+    if (!hit ||
         InterlockedCompareExchange(&g_live, 0, 0) == 0 ||
         InterlockedCompareExchange(&g_cfg_show_bar, 0, 0) == 0 ||
         !child) {
-        return g_orig_div_child_div(out, parent, child);
+        return orig(out, parent, child);
     }
 
     /* Let the native search input expand to fill all space left of the switcher bar */
@@ -329,7 +336,7 @@ static RawDiv* div_child_div_detour(RawDiv* out, RawDiv* parent, RawDiv* child) 
 
     push_div_child(&row, &bar);
     InterlockedIncrement64(&g_stat_renders);
-    return g_orig_div_child_div(out, parent, &row);
+    return orig(out, parent, &row);
 }
 
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
@@ -339,7 +346,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.2: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.3: PE parse failed");
         return -2;
     }
 
@@ -354,7 +361,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.2: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.3: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -372,7 +379,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.2: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.3: locator scan failed");
         return -3;
     }
 
@@ -387,20 +394,22 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     g_is_hovered    = (IsHoveredFn)(base + (uintptr_t)g_scan.hitbox_is_hovered);
     g_listener_grow = (VecGrowFn)(base + (uintptr_t)g_scan.listener_grow);
 
-    g_sb_child_ret_va = (uintptr_t)base + (uintptr_t)g_scan.sb_child_ret;
+    g_sb_ret_cnt = g_scan.sb_ret_cnt;
+    for (uint32_t i = 0; i < g_sb_ret_cnt && i < 4u; i++) {
+        g_sb_ret_vas[i] = (uintptr_t)base + (uintptr_t)g_scan.sb_rets[i];
+    }
 
-    void* orig = NULL;
     void* target = (void*)(base + (uintptr_t)g_scan.div_child_div);
-    if (g_api.hook(g_api.context, target, (void*)div_child_div_detour, &orig) != 0 || !orig) {
-        sb_log(0, "gif-switcher v1.0.2: failed to hook div_child_div");
+    if (g_api.hook(g_api.context, target, (void*)div_child_div_detour, (void**)&g_orig_div_child_div) != 0 ||
+        !g_orig_div_child_div) {
+        sb_log(0, "gif-switcher v1.0.3: failed to hook div_child_div");
         return -4;
     }
-    g_orig_div_child_div = (DivChildDivFn)orig;
 
     InterlockedExchange(&g_live, 1);
     char msg[160];
-    snprintf(msg, sizeof(msg), "gif-switcher v1.0.2: ready (c=%s dcd=0x%08X scr=0x%08X)",
-             tag, g_scan.div_child_div, g_scan.sb_child_ret);
+    snprintf(msg, sizeof(msg), "gif-switcher v1.0.3: ready (c=%s dcd=0x%08X rets=%u)",
+             tag, g_scan.div_child_div, g_sb_ret_cnt);
     sb_log(2, msg);
     return 0;
 }
@@ -440,11 +449,12 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
     char out[224];
     snprintf(out, sizeof(out),
-             "v1.0.2 c=%s hook=%d show=%ld prov=%s renders=%lld clicks=%lld",
+             "v1.0.3 c=%s hook=%d show=%ld prov=%s rets=%u renders=%lld clicks=%lld",
              g_cache_tag,
              g_orig_div_child_div != NULL,
              (long)show,
              pname,
+             g_sb_ret_cnt,
              (long long)InterlockedCompareExchange64(&g_stat_renders, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_clicks, 0, 0));
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));

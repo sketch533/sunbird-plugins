@@ -36,7 +36,14 @@ int main(void) {
 
     check_bool("gs_scan_resolve ok", ok);
     check_u32("div_child_div",        s.div_child_div,        0x0CF3E800u);
-    check_u32("sb_child_ret",         s.sb_child_ret,         0x02F3F115u);
+    check_u32("sb_ret_cnt",           s.sb_ret_cnt,           2u);
+    bool has_cat = false, has_main = false;
+    for (uint32_t i = 0; i < s.sb_ret_cnt && i < 4u; i++) {
+        if (s.sb_rets[i] == 0x02F3F115u) has_cat = true;
+        if (s.sb_rets[i] == 0x02EB41ADu) has_main = true;
+    }
+    check_bool("has ret 0x02F3F115 (category)", has_cat);
+    check_bool("has ret 0x02EB41AD (main)",     has_main);
     check_u32("size[0]",              s.size[0],              488u);
     check_u32("size[1]",              s.size[1],              496u);
     check_u32("div_size",             s.div_size,             0x88u);
