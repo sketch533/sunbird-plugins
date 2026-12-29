@@ -3,8 +3,8 @@
 
 #include "sb_scan.h"
 
-#define GS_SCAN_VER  7u
-#define GS_CACHE_KEY "gs_scan_v7"
+#define GS_SCAN_VER  8u
+#define GS_CACHE_KEY "gs_scan_v8"
 
 typedef struct GsScan {
     uint32_t ver;
@@ -20,6 +20,31 @@ typedef struct GsScan {
     uint32_t ley_el_make_mut;
     uint32_t ley_el_push_child;
     uint32_t ley_attach_handlers;
+
+    /* GifTab cache-bypass & live-refresh symbols (dynamically resolved) */
+    uint32_t read_cached_fp;
+    uint32_t gif_tab_new;
+    uint32_t gif_tab_update;
+    uint32_t gif_tab_search;
+    uint32_t string_clone;
+    uint32_t app_update_entity;
+    uint32_t get_tokio_h1;
+    uint32_t spawn_fp_tokio;
+    uint32_t async_app_new;
+    uint32_t rust_alloc;
+    uint32_t gpui_spawn_task;
+    uint32_t drop_task;
+    uint32_t fp_future_vtbl;
+    uint32_t fp_loc1;
+    uint32_t fp_loc2;
+    uint32_t tokio_fut_size;
+    uint32_t gpui_fut_size;
+    uint32_t self_media_format_off;
+    uint32_t self_fp_task_off;
+    uint32_t self_mode_off;
+    uint32_t self_query_off;
+    uint32_t app_fg_rc_off;
+    uint32_t app_fg_exec_off;
 
     /* GPUI symbols & layout offsets (from locators.json) */
     uint32_t div_style_mut;
@@ -79,6 +104,35 @@ static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
     if (!sb_in_text(mod, s->div_style_mut) ||
         !sb_in_text(mod, s->hitbox_is_hovered) ||
         !sb_in_text(mod, s->listener_grow)) {
+        return false;
+    }
+
+    if (!sb_in_text(mod, s->read_cached_fp) ||
+        !sb_in_text(mod, s->gif_tab_new) ||
+        !sb_in_text(mod, s->gif_tab_update) ||
+        !sb_in_text(mod, s->gif_tab_search) ||
+        !sb_in_text(mod, s->string_clone) ||
+        !sb_in_text(mod, s->app_update_entity) ||
+        !sb_in_text(mod, s->get_tokio_h1) ||
+        !sb_in_text(mod, s->spawn_fp_tokio) ||
+        !sb_in_text(mod, s->async_app_new) ||
+        !sb_in_text(mod, s->rust_alloc) ||
+        !sb_in_text(mod, s->gpui_spawn_task) ||
+        !sb_in_text(mod, s->drop_task) ||
+        !sb_in_rdata(mod, s->fp_future_vtbl) ||
+        !sb_in_rdata(mod, s->fp_loc1) ||
+        !sb_in_rdata(mod, s->fp_loc2)) {
+        return false;
+    }
+
+    if (s->tokio_fut_size < 0x40u || s->tokio_fut_size > 0x4000u ||
+        s->gpui_fut_size < 0x100u || s->gpui_fut_size > 0x4000u ||
+        s->self_media_format_off == 0 || s->self_media_format_off > 0x2000u ||
+        s->self_fp_task_off == 0 || s->self_fp_task_off > 0x2000u ||
+        s->self_mode_off == 0 || s->self_mode_off > 0x2000u ||
+        s->self_query_off == 0 || s->self_query_off > 0x2000u ||
+        s->app_fg_rc_off == 0 || s->app_fg_rc_off > 0x2000u ||
+        s->app_fg_exec_off == 0 || s->app_fg_exec_off > 0x2000u) {
         return false;
     }
 
@@ -297,6 +351,194 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     if (!sb_find_func(mod, att_hit, &abeg, &aend)) return false;
     out->ley_attach_handlers = abeg;
 
+    /* 12. GifTab cache-bypass & live-refresh resolution via "gif front page failed" */
+    {
+        uint64_t reloc_base = mod->is_file ? mod->image_base : (uint64_t)(uintptr_t)mod->base;
+        uint32_t err_rvas[4] = {0};
+        if (sb_find_str_rdata(mod, "gif front page failed", err_rvas, 4) != 1u) return false;
+
+        SbXref err_xrefs[4];
+        if (sb_find_lea_xrefs(mod, err_rvas, 1u, err_xrefs, 4) != 1u) return false;
+        uint32_t fp_done_cb = err_xrefs[0].fn_beg;
+        if (!fp_done_cb) return false;
+
+        uint64_t ptr_done = reloc_base + (uint64_t)fp_done_cb;
+        uint32_t vt1_hits[4] = {0};
+        if (sb_find_bytes_in_sec(mod, &mod->rdata, (const uint8_t*)&ptr_done, 8u, vt1_hits, 4) != 1u) return false;
+        if (vt1_hits[0] < 0x20u) return false;
+        uint32_t vt1 = vt1_hits[0] - 0x20u;
+
+        SbXref vt1_xrefs[4];
+        if (sb_find_lea_xrefs(mod, &vt1, 1u, vt1_xrefs, 4) != 1u) return false;
+        uint32_t fp_poll_fn = vt1_xrefs[0].fn_beg;
+        if (!fp_poll_fn) return false;
+
+        SbCall upd_calls[4];
+        if (sb_list_calls(mod, vt1_xrefs[0].site_rva, vt1_xrefs[0].site_rva + 0x30u, upd_calls, 4, false) < 1u) return false;
+        out->app_update_entity = sb_follow_jmp(mod, upd_calls[0].target_rva);
+
+        uint64_t ptr_poll = reloc_base + (uint64_t)fp_poll_fn;
+        uint32_t vt2_hits[4] = {0};
+        if (sb_find_bytes_in_sec(mod, &mod->rdata, (const uint8_t*)&ptr_poll, 8u, vt2_hits, 4) != 1u) return false;
+        if (vt2_hits[0] < 0x18u) return false;
+        out->fp_future_vtbl = vt2_hits[0] - 0x18u;
+
+        SbXref vt2_xrefs[4];
+        if (sb_find_lea_xrefs(mod, &out->fp_future_vtbl, 1u, vt2_xrefs, 4) != 1u) return false;
+        uint32_t lea_vt2 = vt2_xrefs[0].site_rva;
+        uint32_t gt_new_beg = vt2_xrefs[0].fn_beg;
+        uint32_t gt_new_end = vt2_xrefs[0].fn_end;
+        if (!gt_new_beg || gt_new_end <= gt_new_beg || lea_vt2 <= gt_new_beg || lea_vt2 >= gt_new_end) return false;
+        out->gif_tab_new = gt_new_beg;
+
+        /* gpui_spawn_task: first call after lea_vt2 */
+        SbCall spawn_calls[4];
+        if (sb_list_calls(mod, lea_vt2, gt_new_end, spawn_calls, 4, false) < 1u) return false;
+        out->gpui_spawn_task = sb_follow_jmp(mod, spawn_calls[0].target_rva);
+        uint32_t spawn_ret = spawn_calls[0].site_rva + 5u;
+
+        /* task_stack_off & drop_task right after gpui_spawn_task */
+        static const uint8_t pat_lea_rbp[3] = { 0x48, 0x8D, 0x85 };
+        uint32_t task_lea = 0, task_stack_off = 0;
+        if (!sb_find_pattern(mod, spawn_ret, (spawn_ret + 0x20u < gt_new_end ? spawn_ret + 0x20u : gt_new_end),
+                             pat_lea_rbp, NULL, 3u, &task_lea)) return false;
+        if (!sb_read_u32(mod, task_lea + 3u, &task_stack_off)) return false;
+        SbCall drop_calls[4];
+        if (sb_list_calls(mod, task_lea, (task_lea + 0x30u < gt_new_end ? task_lea + 0x30u : gt_new_end),
+                          drop_calls, 4, false) < 1u) return false;
+        out->drop_task = sb_follow_jmp(mod, drop_calls[0].target_rva);
+
+        /* app_fg_exec_off: add r15, imm32 (49 81 c7 <u32>) */
+        static const uint8_t pat_fg_exec[3] = { 0x49, 0x81, 0xC7 };
+        uint32_t fg_exec_pos = 0;
+        if (!sb_find_pattern_last(mod, gt_new_beg, lea_vt2, pat_fg_exec, NULL, 3u, &fg_exec_pos)) return false;
+        if (!sb_read_u32(mod, fg_exec_pos + 3u, &out->app_fg_exec_off)) return false;
+
+        /* gpui_fut_size & rust_alloc: mov ecx, imm32; mov edx, 8; call rust_alloc */
+        static const uint8_t pat_alloc[11] = { 0xB9, 0,0,0,0, 0xBA, 0x08,0x00,0x00,0x00, 0xE8 };
+        static const uint8_t msk_alloc[11] = { 1,    0,0,0,0, 1,    1,   1,   1,   1,    1 };
+        uint32_t alloc_pos = 0;
+        int32_t alloc_rel = 0;
+        if (!sb_find_pattern_last(mod, gt_new_beg, lea_vt2, pat_alloc, msk_alloc, sizeof(pat_alloc), &alloc_pos)) return false;
+        if (!sb_read_u32(mod, alloc_pos + 1u, &out->gpui_fut_size)) return false;
+        if (!sb_read_i32(mod, alloc_pos + 11u, &alloc_rel)) return false;
+        out->rust_alloc = sb_follow_jmp(mod, (uint32_t)((int64_t)alloc_pos + 15LL + (int64_t)alloc_rel));
+
+        /* app_fg_rc_off: mov rdi, [r15 + imm32] (49 8b bf <u32>) */
+        static const uint8_t pat_fg_rc[3] = { 0x49, 0x8B, 0xBF };
+        uint32_t fg_rc_pos = 0;
+        if (!sb_find_pattern_last(mod, gt_new_beg, alloc_pos, pat_fg_rc, NULL, 3u, &fg_rc_pos)) return false;
+        if (!sb_read_u32(mod, fg_rc_pos + 3u, &out->app_fg_rc_off)) return false;
+
+        /* fp_loc2 & async_app_new: lea r12, [rip+rel] (4c 8d 25 <i32>) before app_fg_rc */
+        static const uint8_t pat_loc2[3] = { 0x4C, 0x8D, 0x25 };
+        uint32_t loc2_search_beg = (fg_rc_pos > gt_new_beg + 0x60u) ? (fg_rc_pos - 0x60u) : gt_new_beg;
+        uint32_t loc2_pos = 0;
+        int32_t loc2_rel = 0;
+        if (!sb_find_pattern_last(mod, loc2_search_beg, fg_rc_pos, pat_loc2, NULL, 3u, &loc2_pos)) return false;
+        if (!sb_read_i32(mod, loc2_pos + 3u, &loc2_rel)) return false;
+        out->fp_loc2 = (uint32_t)((int64_t)loc2_pos + 7LL + (int64_t)loc2_rel);
+        SbCall aa_calls[4];
+        if (sb_list_calls(mod, loc2_pos + 7u, loc2_pos + 0x28u, aa_calls, 4, false) < 1u) return false;
+        out->async_app_new = sb_follow_jmp(mod, aa_calls[0].target_rva);
+
+        /* fp_loc1 & spawn_fp_tokio: lea rcx, [rip+rel] (48 8d 0d <i32>) before loc2 */
+        static const uint8_t pat_loc1[3] = { 0x48, 0x8D, 0x0D };
+        uint32_t loc1_search_beg = (loc2_pos > gt_new_beg + 0xA0u) ? (loc2_pos - 0xA0u) : gt_new_beg;
+        uint32_t loc1_pos = 0;
+        int32_t loc1_rel = 0;
+        if (!sb_find_pattern_last(mod, loc1_search_beg, loc2_pos, pat_loc1, NULL, 3u, &loc1_pos)) return false;
+        if (!sb_read_i32(mod, loc1_pos + 3u, &loc1_rel)) return false;
+        out->fp_loc1 = (uint32_t)((int64_t)loc1_pos + 7LL + (int64_t)loc1_rel);
+        SbCall tk_calls[4];
+        if (sb_list_calls(mod, loc1_pos + 7u, loc1_pos + 0x28u, tk_calls, 4, false) < 1u) return false;
+        out->spawn_fp_tokio = sb_follow_jmp(mod, tk_calls[0].target_rva);
+
+        /* tokio_fut_size inside spawn_fp_tokio: mov r8d, imm32 (41 b8 <u32>) */
+        uint32_t sp_beg = 0, sp_end = 0;
+        if (!sb_find_func(mod, out->spawn_fp_tokio, &sp_beg, &sp_end)) return false;
+        static const uint8_t pat_r8d[2] = { 0x41, 0xB8 };
+        uint32_t r8d_pos = 0;
+        if (!sb_find_pattern(mod, sp_beg, sp_end, pat_r8d, NULL, 2u, &r8d_pos)) return false;
+        if (!sb_read_u32(mod, r8d_pos + 2u, &out->tokio_fut_size)) return false;
+
+        /* self_stack_off, self_media_format_off, get_tokio_h1 */
+        static const uint8_t pat_lea_rcx_rbp[3] = { 0x48, 0x8D, 0x8D };
+        uint32_t self_search_beg = (loc1_pos > gt_new_beg + 0x60u) ? (loc1_pos - 0x60u) : gt_new_beg;
+        uint32_t self_lea = 0, self_stack_off = 0;
+        if (!sb_find_pattern_last(mod, self_search_beg, loc1_pos, pat_lea_rcx_rbp, NULL, 3u, &self_lea)) return false;
+        if (!sb_read_u32(mod, self_lea + 3u, &self_stack_off)) return false;
+        if (task_stack_off <= self_stack_off) return false;
+        out->self_fp_task_off = task_stack_off - self_stack_off;
+
+        static const uint8_t pat_mf[3] = { 0x40, 0x8A, 0xB1 };
+        uint32_t mf_pos = 0;
+        if (!sb_find_pattern(mod, self_lea, loc1_pos, pat_mf, NULL, 3u, &mf_pos)) return false;
+        if (!sb_read_u32(mod, mf_pos + 3u, &out->self_media_format_off)) return false;
+
+        SbCall h_calls[4];
+        if (sb_list_calls(mod, self_lea, loc1_pos, h_calls, 4, false) < 1u) return false;
+        uint32_t get_tokio_handle = sb_follow_jmp(mod, h_calls[0].target_rva);
+        SbCall h1_calls[4];
+        if (sb_list_calls(mod, get_tokio_handle, get_tokio_handle + 0x20u, h1_calls, 4, false) < 1u) return false;
+        out->get_tokio_h1 = sb_follow_jmp(mod, h1_calls[0].target_rva);
+
+        /* read_cached_fp: last call right before `cmp qword [rbp+disp], -1; je` */
+        static const uint8_t pat_cmp_none[10] = { 0x48, 0x83, 0xBD, 0,0,0,0, 0xFF, 0x0F, 0x84 };
+        static const uint8_t msk_cmp_none[10] = { 1,    1,    1,    0,0,0,0, 1,    1,    1 };
+        uint32_t cmp_pos = 0;
+        if (!sb_find_pattern_last(mod, gt_new_beg, self_lea, pat_cmp_none, msk_cmp_none, sizeof(pat_cmp_none), &cmp_pos)) return false;
+        SbCall rcf_calls[4];
+        size_t nrcf = sb_list_calls(mod, cmp_pos - 8u, cmp_pos, rcf_calls, 4, false);
+        if (nrcf < 1u) return false;
+        out->read_cached_fp = sb_follow_jmp(mod, rcf_calls[nrcf - 1u].target_rva);
+        uint32_t rcf_site = rcf_calls[nrcf - 1u].site_rva;
+
+        /* gif_tab_search: `mov r8b, 4; xor r9d, r9d; call gif_tab_search` before read_cached_fp */
+        static const uint8_t pat_srch[7] = { 0x41, 0xB0, 0x04, 0x45, 0x31, 0xC9, 0xE8 };
+        uint32_t srch_pos = 0;
+        int32_t srch_rel = 0;
+        if (!sb_find_pattern_last(mod, gt_new_beg, rcf_site, pat_srch, NULL, sizeof(pat_srch), &srch_pos)) return false;
+        if (!sb_read_i32(mod, srch_pos + 7u, &srch_rel)) return false;
+        out->gif_tab_search = sb_follow_jmp(mod, (uint32_t)((int64_t)srch_pos + 11LL + (int64_t)srch_rel));
+
+        /* string_clone inside gif_tab_search */
+        uint32_t gs_beg = 0, gs_end = 0;
+        if (!sb_find_func(mod, out->gif_tab_search, &gs_beg, &gs_end)) return false;
+        static const uint8_t pat_qref[7] = { 0x48, 0x8D, 0x93, 0x58, 0x01, 0x00, 0x00 };
+        uint32_t qref_pos = 0;
+        if (!sb_find_pattern(mod, gs_beg, gs_end, pat_qref, NULL, sizeof(pat_qref), &qref_pos)) return false;
+        SbCall cl_calls[4];
+        if (sb_list_calls(mod, qref_pos, (qref_pos + 0x24u < gs_end ? qref_pos + 0x24u : gs_end),
+                          cl_calls, 4, false) < 1u) return false;
+        out->string_clone = sb_follow_jmp(mod, cl_calls[0].target_rva);
+
+        /* gif_tab_update: caller of gif_tab_search != gif_tab_new */
+        SbXref sc_xrefs[16];
+        size_t nsc = sb_find_call_xrefs(mod, &out->gif_tab_search, 1u, sc_xrefs, 16);
+        for (size_t i = 0; i < nsc; i++) {
+            if (sc_xrefs[i].fn_beg && sc_xrefs[i].fn_beg != gt_new_beg) {
+                out->gif_tab_update = sc_xrefs[i].fn_beg;
+                break;
+            }
+        }
+        if (!out->gif_tab_update) return false;
+
+        /* self_mode_off & self_query_off in first 0x60 bytes of gif_tab_update */
+        static const uint8_t pat_mode[8] = { 0x80, 0xB9, 0,0,0,0, 0x04, 0x75 };
+        static const uint8_t msk_mode[8] = { 1,    1,    0,0,0,0, 1,    1 };
+        uint32_t mode_pos = 0;
+        if (!sb_find_pattern(mod, out->gif_tab_update, out->gif_tab_update + 0x60u,
+                             pat_mode, msk_mode, sizeof(pat_mode), &mode_pos)) return false;
+        if (!sb_read_u32(mod, mode_pos + 2u, &out->self_mode_off)) return false;
+
+        static const uint8_t pat_qry[3] = { 0x49, 0x8D, 0x96 };
+        uint32_t qry_pos = 0;
+        if (!sb_find_pattern(mod, out->gif_tab_update, out->gif_tab_update + 0x60u,
+                             pat_qry, NULL, 3u, &qry_pos)) return false;
+        if (!sb_read_u32(mod, qry_pos + 3u, &out->self_query_off)) return false;
+    }
+
     out->ver = GS_SCAN_VER;
     out->tds = mod->timestamp;
     out->img_size = mod->size_of_image;
@@ -304,10 +546,13 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
 }
 
 static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
-    if (!s || !buf || cap < 1024u) return 0;
+    if (!s || !buf || cap < 2048u) return 0;
     int n = snprintf(buf, cap,
         "{\"ver\":%u,\"tds\":%u,\"img_size\":%u,"
         "\"lc\":%u,\"lsr\":%u,\"ln\":%u,\"lid\":%u,\"lsm\":%u,\"lmm\":%u,\"lpc\":%u,\"lah\":%u,"
+        "\"rcf\":%u,\"gtn\":%u,\"gtu\":%u,\"gts\":%u,\"scl\":%u,\"aue\":%u,\"gth\":%u,\"sft\":%u,"
+        "\"aan\":%u,\"ral\":%u,\"gst\":%u,\"dtk\":%u,\"fvt\":%u,\"fl1\":%u,\"fl2\":%u,"
+        "\"tfs\":%u,\"gfs\":%u,\"mfo\":%u,\"fto\":%u,\"mdo\":%u,\"qyo\":%u,\"aro\":%u,\"aeo\":%u,"
         "\"dsm\":%u,\"dsz\":%u,\"din\":%u,\"hh\":%u,\"lg\":%u,\"md\":%u,"
         "\"stb\":%u,\"dsp\":%u,\"ai\":%u,\"jc\":%u,\"fg\":%u,\"fs\":%u,"
         "\"bg\":%u,\"bc\":%u,\"tc\":%u,\"fz\":%u,\"lh\":%u,\"fw\":%u,\"mc\":%u,\"ox\":%u,"
@@ -319,6 +564,12 @@ static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
         s->ver, s->tds, s->img_size,
         s->ley_el_child, s->ley_sb_add_ret, s->ley_el_new, s->ley_el_id,
         s->ley_el_style_mut, s->ley_el_make_mut, s->ley_el_push_child, s->ley_attach_handlers,
+        s->read_cached_fp, s->gif_tab_new, s->gif_tab_update, s->gif_tab_search,
+        s->string_clone, s->app_update_entity, s->get_tokio_h1, s->spawn_fp_tokio,
+        s->async_app_new, s->rust_alloc, s->gpui_spawn_task, s->drop_task,
+        s->fp_future_vtbl, s->fp_loc1, s->fp_loc2,
+        s->tokio_fut_size, s->gpui_fut_size, s->self_media_format_off, s->self_fp_task_off,
+        s->self_mode_off, s->self_query_off, s->app_fg_rc_off, s->app_fg_exec_off,
         s->div_style_mut, s->div_size, s->div_interactivity,
         s->hitbox_is_hovered, s->listener_grow, s->mouse_down_listeners,
         s->style_bytes, s->display, s->align_items, s->justify_content, s->flex_grow, s->flex_shrink,
@@ -341,6 +592,13 @@ static inline bool gs_scan_from_json(const char* s, size_t len, const SbModule* 
     GS_J("lc", ley_el_child); GS_J("lsr", ley_sb_add_ret); GS_J("ln", ley_el_new); GS_J("lid", ley_el_id);
     GS_J("lsm", ley_el_style_mut); GS_J("lmm", ley_el_make_mut); GS_J("lpc", ley_el_push_child);
     GS_J("lah", ley_attach_handlers);
+    GS_J("rcf", read_cached_fp); GS_J("gtn", gif_tab_new); GS_J("gtu", gif_tab_update); GS_J("gts", gif_tab_search);
+    GS_J("scl", string_clone); GS_J("aue", app_update_entity); GS_J("gth", get_tokio_h1); GS_J("sft", spawn_fp_tokio);
+    GS_J("aan", async_app_new); GS_J("ral", rust_alloc); GS_J("gst", gpui_spawn_task); GS_J("dtk", drop_task);
+    GS_J("fvt", fp_future_vtbl); GS_J("fl1", fp_loc1); GS_J("fl2", fp_loc2);
+    GS_J("tfs", tokio_fut_size); GS_J("gfs", gpui_fut_size); GS_J("mfo", self_media_format_off);
+    GS_J("fto", self_fp_task_off); GS_J("mdo", self_mode_off); GS_J("qyo", self_query_off);
+    GS_J("aro", app_fg_rc_off); GS_J("aeo", app_fg_exec_off);
     GS_J("dsm", div_style_mut); GS_J("dsz", div_size); GS_J("din", div_interactivity);
     GS_J("hh", hitbox_is_hovered); GS_J("lg", listener_grow); GS_J("md", mouse_down_listeners);
     GS_J("stb", style_bytes); GS_J("dsp", display); GS_J("ai", align_items); GS_J("jc", justify_content);

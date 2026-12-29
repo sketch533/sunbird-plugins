@@ -83,6 +83,28 @@ typedef struct {
     size_t        len;   /* +0x10 (Vec.len) */
 } ListenerVec;
 
+typedef struct __attribute__((aligned(8))) {
+    size_t   cap;
+    uint8_t* ptr;
+    size_t   len;
+} RustString;
+
+typedef struct __attribute__((aligned(8))) {
+    void*    app;
+    uint64_t entity_id;
+    void*    refcounts;
+    uint8_t  type_id[16];
+} GpuiContext;
+
+typedef struct {
+    const void* drop;
+    const void* size;
+    const void* align;
+    const void* call_once;
+    const void* call_mut;
+    const void* pad;
+} FnMutVtbl;
+
 typedef struct {
     const void* drop;
     const void* size;
@@ -94,6 +116,8 @@ typedef struct {
 } RcFnVtbl;
 
 _Static_assert(sizeof(LeyTextChild) == 32, "LeyTextChild size");
+_Static_assert(sizeof(RustString) == 24, "RustString size");
+_Static_assert(sizeof(GpuiContext) == 40, "GpuiContext size");
 
 typedef void*    (*LeyElChildFn)(void* parent, void* child);
 typedef void     (*LeyAttachFn)(RawDiv* sret_div, void* ctx);
@@ -106,13 +130,33 @@ typedef uint8_t* (*DivStyleMutFn)(RawDiv* div);
 typedef bool     (*IsHoveredFn)(const void* hitbox, const void* window);
 typedef void     (*VecGrowFn)(ListenerVec* vec);
 
+typedef void*    (*ReadCachedFpFn)(void* sret, void* client, uint8_t media_format);
+typedef void*    (*GifTabNewFn)(void* sret, void* a2, void* a3, void* cx);
+typedef void     (*GifTabUpdateFn)(void* self, void* msg, void* cx);
+typedef void     (*GifTabSearchFn)(void* self, RustString* q, uint8_t mode, uint8_t flag, GpuiContext* cx);
+typedef RustString* (*StringCloneFn)(RustString* sret, const RustString* src);
+typedef void     (*AppUpdateEntityFn)(void* app, const uint64_t* eid, const char* name, size_t nlen,
+                                      void* cb_data, const FnMutVtbl* vtbl);
+typedef void*    (*GetTokioH1Fn)(void* client_slot);
+typedef void*    (*SpawnFpTokioFn)(void* out_task_128, void* h0, void* h1, void* app,
+                                   void* tokio_fut, const void* loc);
+typedef void*    (*AsyncAppNewFn)(void* out_aa, void* app, const void* loc);
+typedef void*    (*RustAllocFn)(size_t size, size_t align);
+typedef void*    (*GpuiSpawnTaskFn)(void* out_task_16, void* fg_exec, void* gpui_fut,
+                                    const void* vtbl, const void* loc);
+typedef void     (*DropTaskFn)(void* task_slot);
+
 static SunbirdApi g_api;
 static GsScan g_scan;
 static char g_cache_tag[24] = "none";
 static volatile LONG g_live = 0;
 
-static volatile LeyElChildFn g_orig_ley_el_child = NULL;
-static volatile LeyAttachFn  g_orig_ley_attach   = NULL;
+static volatile LeyElChildFn   g_orig_ley_el_child    = NULL;
+static volatile LeyAttachFn    g_orig_ley_attach      = NULL;
+static volatile ReadCachedFpFn g_orig_read_cached_fp  = NULL;
+static volatile GifTabNewFn    g_orig_gif_tab_new     = NULL;
+static volatile GifTabUpdateFn g_orig_gif_tab_update  = NULL;
+
 static uintptr_t             g_ley_sb_add_ret_va = 0;
 static LeyElNewFn            g_ley_el_new        = NULL;
 static LeyElIdFn             g_ley_el_id         = NULL;
@@ -123,12 +167,34 @@ static DivStyleMutFn         g_div_style_mut     = NULL;
 static IsHoveredFn           g_is_hovered        = NULL;
 static VecGrowFn             g_listener_grow     = NULL;
 
+static GifTabSearchFn        g_gif_tab_search    = NULL;
+static StringCloneFn         g_string_clone      = NULL;
+static AppUpdateEntityFn     g_app_update_entity = NULL;
+static GetTokioH1Fn          g_get_tokio_h1      = NULL;
+static SpawnFpTokioFn        g_spawn_fp_tokio    = NULL;
+static AsyncAppNewFn         g_async_app_new     = NULL;
+static RustAllocFn           g_rust_alloc        = NULL;
+static GpuiSpawnTaskFn       g_gpui_spawn_task   = NULL;
+static DropTaskFn            g_drop_task         = NULL;
+static const void*           g_fp_future_vtbl    = NULL;
+static const void*           g_fp_loc1           = NULL;
+static const void*           g_fp_loc2           = NULL;
+
+static volatile LONG   g_gt_has_id       = 0;
+static volatile LONG   g_gt_lock         = 0;
+static uint64_t        g_gt_eid          = 0;
+static void*           g_gt_refcounts    = NULL;
+static uint8_t         g_gt_type_id[16]  = {0};
+static volatile LONG   g_in_refresh      = 0;
+
 static volatile LONG   g_cfg_show_bar     = 1;
 static volatile LONG   g_provider         = 0;  /* 0 = Tenor, 1 = Giphy, 2 = Klipy */
 static volatile LONG   g_pending_provider = -1;
 static volatile LONG64 g_stat_renders     = 0;
 static volatile LONG64 g_stat_pill_frames = 0;
 static volatile LONG64 g_stat_clicks      = 0;
+static volatile LONG64 g_stat_refreshes   = 0;
+static volatile LONG64 g_stat_cache_bypass = 0;
 
 static const char* const k_labels[3]   = { "Tenor", "Giphy", "Klipy" };
 static const size_t k_label_lens[3]    = { 5, 5, 5 };
@@ -178,9 +244,183 @@ static inline void st_put_solid_bg(uint8_t* st, const float hsla[4]) {
 
 static void noop_drop(void* data) { (void)data; }
 
+static void capture_gif_tab_cx(const void* cx) {
+    if ((uintptr_t)cx < 0x10000ULL) return;
+    uint64_t eid = 0;
+    void* rc = NULL;
+    uint8_t tid[16];
+    memcpy(&eid, (const uint8_t*)cx + 8u, 8u);
+    memcpy(&rc, (const uint8_t*)cx + 16u, 8u);
+    memcpy(tid, (const uint8_t*)cx + 24u, 16u);
+    if ((uintptr_t)rc < 0x10000ULL || rc == (void*)-1) return;
+
+    while (InterlockedCompareExchange(&g_gt_lock, 1, 0) != 0) {}
+    g_gt_eid = eid;
+    g_gt_refcounts = rc;
+    memcpy(g_gt_type_id, tid, 16u);
+    InterlockedExchange(&g_gt_has_id, 1);
+    InterlockedExchange(&g_gt_lock, 0);
+}
+
+static void* read_cached_fp_detour(void* sret, void* client, uint8_t media_format) {
+    ReadCachedFpFn orig = g_orig_read_cached_fp;
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && sret) {
+        memset(sret, 0, 24u);
+        int64_t none = -1;
+        memcpy(sret, &none, 8u);
+        InterlockedIncrement64(&g_stat_cache_bypass);
+        return sret;
+    }
+    return orig(sret, client, media_format);
+}
+
+static void* gif_tab_new_detour(void* sret, void* a2, void* a3, void* cx) {
+    GifTabNewFn orig = g_orig_gif_tab_new;
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0) {
+        capture_gif_tab_cx(cx);
+    }
+    return orig(sret, a2, a3, cx);
+}
+
+static void gif_tab_update_detour(void* self, void* msg, void* cx) {
+    GifTabUpdateFn orig = g_orig_gif_tab_update;
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0) {
+        capture_gif_tab_cx(cx);
+    }
+    orig(self, msg, cx);
+}
+
+static void spawn_load_front_page(void* self, GpuiContext* cx) {
+    if (!self || !cx || !cx->app ||
+        !g_get_tokio_h1 || !g_spawn_fp_tokio || !g_async_app_new ||
+        !g_rust_alloc || !g_gpui_spawn_task || !g_drop_task ||
+        !g_fp_future_vtbl || !g_fp_loc1 || !g_fp_loc2) {
+        return;
+    }
+
+    uint8_t* app = (uint8_t*)cx->app;
+    uint8_t* sp = (uint8_t*)self;
+    void* client_arc = NULL;
+    void* h0 = NULL;
+    memcpy(&client_arc, sp + 0x20u, sizeof(client_arc));
+    memcpy(&h0, sp + 0x30u, sizeof(h0));
+    if ((uintptr_t)client_arc < 0x10000ULL || (uintptr_t)h0 < 0x10000ULL) return;
+
+    void* h1 = g_get_tokio_h1(sp + 0x20u);
+    if (!h1) return;
+
+    uint32_t tk_sz = g_scan.tokio_fut_size;
+    uint32_t gp_sz = g_scan.gpui_fut_size;
+    if (tk_sz < 0x40u || tk_sz > 0x4000u || gp_sz < 0x120u || gp_sz > 0x4000u) return;
+
+    uint8_t* tokio_fut = (uint8_t*)calloc(1u, tk_sz);
+    if (!tokio_fut) return;
+
+    InterlockedIncrement64((volatile LONG64*)client_arc);
+    uint8_t media_format = sp[g_scan.self_media_format_off];
+    memcpy(tokio_fut + (tk_sz - 0x10u), &client_arc, sizeof(client_arc));
+    tokio_fut[tk_sz - 0x08u] = media_format;
+    tokio_fut[tk_sz - 0x07u] = 0u;
+
+    uint8_t out_tokio_task[128];
+    memset(out_tokio_task, 0, sizeof(out_tokio_task));
+    g_spawn_fp_tokio(out_tokio_task, h0, h1, app, tokio_fut, g_fp_loc1);
+    free(tokio_fut);
+
+    uint8_t* gpui_fut = (uint8_t*)g_rust_alloc(gp_sz, 8u);
+    if (!gpui_fut) return;
+    memset(gpui_fut, 0, gp_sz);
+
+    void* fg_rc = NULL;
+    memcpy(&fg_rc, app + g_scan.app_fg_rc_off, sizeof(fg_rc));
+    if (fg_rc != (void*)-1 && (uintptr_t)fg_rc >= 0x10000ULL) {
+        InterlockedIncrement64((volatile LONG64*)((uint8_t*)fg_rc + 8u));
+    }
+
+    memcpy(gpui_fut + 0x00u, &fg_rc, sizeof(fg_rc));
+    memcpy(gpui_fut + 0x08u, out_tokio_task, sizeof(out_tokio_task));
+    memcpy(gpui_fut + 0x88u, &cx->entity_id, 8u);
+    memcpy(gpui_fut + 0x90u, &cx->refcounts, 8u);
+    if (cx->refcounts != (void*)-1 && (uintptr_t)cx->refcounts >= 0x10000ULL) {
+        InterlockedIncrement64((volatile LONG64*)((uint8_t*)cx->refcounts + 8u));
+    }
+    memcpy(gpui_fut + 0x98u, cx->type_id, 16u);
+    g_async_app_new(gpui_fut + 0xA8u, app, g_fp_loc2);
+    gpui_fut[gp_sz - 8u] = 0u;
+
+    uint8_t out_gpui_task[16];
+    memset(out_gpui_task, 0, sizeof(out_gpui_task));
+    g_gpui_spawn_task(out_gpui_task, app + g_scan.app_fg_exec_off, gpui_fut, g_fp_future_vtbl, g_fp_loc2);
+
+    uint8_t* task_slot = sp + g_scan.self_fp_task_off;
+    if (task_slot[0] != 0xFFu) {
+        g_drop_task(task_slot);
+    }
+    memcpy(task_slot, out_gpui_task, 16u);
+}
+
+static void refresh_gif_tab_cb(void* cb_data, void* self, void* any_vtbl, void* app) {
+    (void)any_vtbl;
+    if (!cb_data || !self || !app) return;
+    GpuiContext cx = *(const GpuiContext*)cb_data;
+    cx.app = app;
+
+    /* A) Reload front page categories + trending preview */
+    spawn_load_front_page(self, &cx);
+
+    /* B) Reload active Search / Category / Trending GIFs */
+    if (g_gif_tab_search) {
+        uint8_t mode = ((const uint8_t*)self)[g_scan.self_mode_off];
+        if (mode == 0u) {
+            RustString empty = { 0u, (uint8_t*)1u, 0u };
+            g_gif_tab_search(self, &empty, 0u, 0u, &cx);
+        } else if (mode == 3u || mode == 4u || mode == 5u) {
+            const RustString* cur_q = (const RustString*)((const uint8_t*)self + g_scan.self_query_off);
+            if (g_string_clone && cur_q->len > 0u && (uintptr_t)cur_q->ptr >= 0x10000ULL) {
+                RustString q_clone;
+                memset(&q_clone, 0, sizeof(q_clone));
+                g_string_clone(&q_clone, cur_q);
+                g_gif_tab_search(self, &q_clone, mode, 0u, &cx);
+            }
+        }
+    }
+    InterlockedIncrement64(&g_stat_refreshes);
+}
+
+static const FnMutVtbl g_refresh_vtbl = {
+    NULL,
+    (const void*)sizeof(GpuiContext),
+    (const void*)8u,
+    (const void*)refresh_gif_tab_cb,
+    (const void*)refresh_gif_tab_cb,
+    NULL
+};
+
+static const char k_gif_tab_name[] = "discord_desktop_expression_picker_view::gif::GifTab";
+
+static void trigger_gif_tab_refresh(void* app) {
+    if (InterlockedCompareExchange(&g_live, 0, 0) == 0 || !app || !g_app_update_entity) return;
+    if (InterlockedCompareExchange(&g_gt_has_id, 0, 0) == 0) return;
+    if (InterlockedCompareExchange(&g_in_refresh, 1, 0) != 0) return;
+
+    GpuiContext cb_data;
+    memset(&cb_data, 0, sizeof(cb_data));
+    while (InterlockedCompareExchange(&g_gt_lock, 1, 0) != 0) {}
+    cb_data.entity_id = g_gt_eid;
+    cb_data.refcounts = g_gt_refcounts;
+    memcpy(cb_data.type_id, g_gt_type_id, 16u);
+    InterlockedExchange(&g_gt_lock, 0);
+
+    if ((uintptr_t)cb_data.refcounts >= 0x10000ULL && cb_data.refcounts != (void*)-1) {
+        g_app_update_entity(app, &cb_data.entity_id, k_gif_tab_name, sizeof(k_gif_tab_name) - 1u,
+                            &cb_data, &g_refresh_vtbl);
+    }
+    InterlockedExchange(&g_in_refresh, 0);
+}
+
 static void on_pill_mouse_down(void* data, const void* event, uint8_t phase,
                                const void* hitbox, const void* window, void* app) {
-    (void)event; (void)app;
+    (void)event;
     if (InterlockedCompareExchange(&g_live, 0, 0) == 0) return;
     if (phase != PHASE_BUBBLE || !hitbox || !window || !g_is_hovered) return;
     if (!g_is_hovered(hitbox, window)) return;
@@ -188,9 +428,12 @@ static void on_pill_mouse_down(void* data, const void* event, uint8_t phase,
     uintptr_t tag = (uintptr_t)data;
     if (tag >= 1u && tag <= 3u) {
         LONG prov = (LONG)(tag - 1u);
-        InterlockedExchange(&g_provider, prov);
+        LONG prev = InterlockedExchange(&g_provider, prov);
         InterlockedExchange(&g_pending_provider, prov);
         InterlockedIncrement64(&g_stat_clicks);
+        if (prev != prov && app) {
+            trigger_gif_tab_refresh(app);
+        }
         if (g_api.redraw) g_api.redraw(g_api.context);
     }
 }
@@ -360,11 +603,11 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.7: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.8: PE parse failed");
         return -2;
     }
 
-    char cbuf[2048];
+    char cbuf[4096];
     size_t clen = 0;
     bool ok = false;
     char tag[24];
@@ -375,7 +618,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.7: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.8: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -393,7 +636,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.7: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.8: locator scan failed");
         return -3;
     }
 
@@ -408,25 +651,70 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     g_is_hovered        = (IsHoveredFn)(base + (uintptr_t)g_scan.hitbox_is_hovered);
     g_listener_grow     = (VecGrowFn)(base + (uintptr_t)g_scan.listener_grow);
 
+    g_gif_tab_search    = (GifTabSearchFn)(base + (uintptr_t)g_scan.gif_tab_search);
+    g_string_clone      = (StringCloneFn)(base + (uintptr_t)g_scan.string_clone);
+    g_app_update_entity = (AppUpdateEntityFn)(base + (uintptr_t)g_scan.app_update_entity);
+    g_get_tokio_h1      = (GetTokioH1Fn)(base + (uintptr_t)g_scan.get_tokio_h1);
+    g_spawn_fp_tokio    = (SpawnFpTokioFn)(base + (uintptr_t)g_scan.spawn_fp_tokio);
+    g_async_app_new     = (AsyncAppNewFn)(base + (uintptr_t)g_scan.async_app_new);
+    g_rust_alloc        = (RustAllocFn)(base + (uintptr_t)g_scan.rust_alloc);
+    g_gpui_spawn_task   = (GpuiSpawnTaskFn)(base + (uintptr_t)g_scan.gpui_spawn_task);
+    g_drop_task         = (DropTaskFn)(base + (uintptr_t)g_scan.drop_task);
+    g_fp_future_vtbl    = (const void*)(base + (uintptr_t)g_scan.fp_future_vtbl);
+    g_fp_loc1           = (const void*)(base + (uintptr_t)g_scan.fp_loc1);
+    g_fp_loc2           = (const void*)(base + (uintptr_t)g_scan.fp_loc2);
+
     void* t_child  = (void*)(base + (uintptr_t)g_scan.ley_el_child);
     void* t_attach = (void*)(base + (uintptr_t)g_scan.ley_attach_handlers);
+    void* t_rcf    = (void*)(base + (uintptr_t)g_scan.read_cached_fp);
+    void* t_gtn    = (void*)(base + (uintptr_t)g_scan.gif_tab_new);
+    void* t_gtu    = (void*)(base + (uintptr_t)g_scan.gif_tab_update);
 
     if (g_api.hook(g_api.context, t_child, (void*)ley_el_child_detour, (void**)&g_orig_ley_el_child) != 0 ||
         !g_orig_ley_el_child) {
-        sb_log(0, "gif-switcher v1.0.7: failed to hook ley_el_child");
+        sb_log(0, "gif-switcher v1.0.8: failed to hook ley_el_child");
         return -4;
     }
     if (g_api.hook(g_api.context, t_attach, (void*)ley_attach_detour, (void**)&g_orig_ley_attach) != 0 ||
         !g_orig_ley_attach) {
         if (g_api.unhook) g_api.unhook(g_api.context, t_child);
-        sb_log(0, "gif-switcher v1.0.7: failed to hook ley_attach_handlers");
+        sb_log(0, "gif-switcher v1.0.8: failed to hook ley_attach_handlers");
         return -5;
+    }
+    if (g_api.hook(g_api.context, t_rcf, (void*)read_cached_fp_detour, (void**)&g_orig_read_cached_fp) != 0 ||
+        !g_orig_read_cached_fp) {
+        if (g_api.unhook) { g_api.unhook(g_api.context, t_attach); g_api.unhook(g_api.context, t_child); }
+        sb_log(0, "gif-switcher v1.0.8: failed to hook read_cached_fp");
+        return -6;
+    }
+    if (g_api.hook(g_api.context, t_gtn, (void*)gif_tab_new_detour, (void**)&g_orig_gif_tab_new) != 0 ||
+        !g_orig_gif_tab_new) {
+        if (g_api.unhook) {
+            g_api.unhook(g_api.context, t_rcf);
+            g_api.unhook(g_api.context, t_attach);
+            g_api.unhook(g_api.context, t_child);
+        }
+        sb_log(0, "gif-switcher v1.0.8: failed to hook gif_tab_new");
+        return -7;
+    }
+    if (g_api.hook(g_api.context, t_gtu, (void*)gif_tab_update_detour, (void**)&g_orig_gif_tab_update) != 0 ||
+        !g_orig_gif_tab_update) {
+        if (g_api.unhook) {
+            g_api.unhook(g_api.context, t_gtn);
+            g_api.unhook(g_api.context, t_rcf);
+            g_api.unhook(g_api.context, t_attach);
+            g_api.unhook(g_api.context, t_child);
+        }
+        sb_log(0, "gif-switcher v1.0.8: failed to hook gif_tab_update");
+        return -8;
     }
 
     InterlockedExchange(&g_live, 1);
-    char msg[192];
-    snprintf(msg, sizeof(msg), "gif-switcher v1.0.7: ready (c=%s ley=0x%08X att=0x%08X ret=0x%08X)",
-             tag, g_scan.ley_el_child, g_scan.ley_attach_handlers, g_scan.ley_sb_add_ret);
+    char msg[240];
+    snprintf(msg, sizeof(msg),
+             "gif-switcher v1.0.8: ready (c=%s ley=0x%08X att=0x%08X rcf=0x%08X gtn=0x%08X gtu=0x%08X)",
+             tag, g_scan.ley_el_child, g_scan.ley_attach_handlers,
+             g_scan.read_cached_fp, g_scan.gif_tab_new, g_scan.gif_tab_update);
     sb_log(2, msg);
     return 0;
 }
@@ -443,6 +731,17 @@ __declspec(dllexport) void gs_set_config(const uint8_t* arg, size_t len, Sunbird
         if (g_api.redraw) g_api.redraw(g_api.context);
     }
     if (reply) reply(slot, (const uint8_t*)"ok", 2);
+}
+
+__declspec(dllexport) void gs_get_provider(const uint8_t* arg, size_t len, SunbirdReply reply, void* slot) {
+    (void)arg; (void)len;
+    LONG prov = InterlockedCompareExchange(&g_provider, 0, 0);
+    if (prov < 0 || prov > 2) prov = 0;
+    if (reply) {
+        char b[4];
+        int n = snprintf(b, sizeof(b), "%ld", (long)prov);
+        reply(slot, (const uint8_t*)b, (size_t)n);
+    }
 }
 
 __declspec(dllexport) void gs_poll_click(const uint8_t* arg, size_t len, SunbirdReply reply, void* slot) {
@@ -464,17 +763,23 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     LONG show = InterlockedCompareExchange(&g_cfg_show_bar, 0, 0);
     LONG prov = InterlockedCompareExchange(&g_provider, 0, 0);
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
-    char out[240];
+    char out[320];
     snprintf(out, sizeof(out),
-             "v1.0.7 c=%s hook=%d/%d show=%ld prov=%s renders=%lld pframes=%lld clicks=%lld",
+             "v1.0.8 c=%s hook=%d/%d/%d/%d/%d show=%ld prov=%s gt=%ld renders=%lld pframes=%lld clicks=%lld ref=%lld byp=%lld",
              g_cache_tag,
              g_orig_ley_el_child != NULL,
              g_orig_ley_attach != NULL,
+             g_orig_read_cached_fp != NULL,
+             g_orig_gif_tab_new != NULL,
+             g_orig_gif_tab_update != NULL,
              (long)show,
              pname,
+             (long)InterlockedCompareExchange(&g_gt_has_id, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_renders, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_pill_frames, 0, 0),
-             (long long)InterlockedCompareExchange64(&g_stat_clicks, 0, 0));
+             (long long)InterlockedCompareExchange64(&g_stat_clicks, 0, 0),
+             (long long)InterlockedCompareExchange64(&g_stat_refreshes, 0, 0),
+             (long long)InterlockedCompareExchange64(&g_stat_cache_bypass, 0, 0));
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
 }
 

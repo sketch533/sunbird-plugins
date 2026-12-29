@@ -1,5 +1,5 @@
 // @description Switch GIF picker between Tenor (v2), Giphy, and Klipy (Discord) with inline picker bar
-// @version 1.0.7
+// @version 1.0.8
 // @author Shamil
 // @platform windows-x86_64
 // @permissions discord-write http native
@@ -21,6 +21,8 @@ let tenorKeyPromise = null;
 let libId = null;
 let pollTimer = null;
 let activeProvider = "tenor";
+const frontCache = {};
+const FRONT_CACHE_TTL_MS = 5 * 60 * 1000;
 let stats = { search: 0, trending: 0, suggest: 0, errors: 0 };
 const cleanups = [];
 
@@ -83,6 +85,7 @@ function setProvider(next, notify) {
   const p = normalizeProvider(next);
   activeProvider = p;
   try { settings.provider = p; } catch (_) {}
+  try { if (phoenix.storage && typeof phoenix.storage.set === "function") phoenix.storage.set("provider", p); } catch (_) {}
   pushNativeConfig();
   if (notify && phoenix.ui && typeof phoenix.ui.toast === "function") {
     phoenix.ui.toast(`GIF provider: ${PROVIDER_LABELS[p]}`);
@@ -258,7 +261,7 @@ function mapGiphyItem(g) {
     title: String((g && g.title) || ""),
     url: String((g && g.url) || ""),
     src: String(fh.mp4 || orig.mp4 || fh.url || orig.url || ""),
-    gif_src: String(fh.url || orig.url || ""),
+    gif_src: String(orig.url || fh.url || ""),
     width: Number(fh.width || orig.width || 220) || 220,
     height: Number(fh.height || orig.height || 200) || 200,
     preview: String(still.url || fh.url || orig.url || ""),
@@ -278,11 +281,20 @@ function localeLang(loc) {
 
 if (phoenix.discord && typeof phoenix.discord.onRequest === "function") {
   const rm = phoenix.discord.onRequest({ pathPrefix: "/gifs/" }, async (req) => {
+    if (libId !== null && phoenix.native) {
+      try {
+        const np = phoenix.native.call(libId, "gs_get_provider", "");
+        if (np === "0" || np === "1" || np === "2") {
+          const synced = PROVIDERS[Number(np)];
+          if (synced !== activeProvider) activeProvider = synced;
+        }
+      } catch (_) {}
+    }
     const prov = activeProvider;
     if (prov === "klipy") return undefined;
 
     const { pathname, query } = parsePathAndQuery(req && req.path);
-    const limit = Math.max(1, Math.min(50, Number(query.limit) || 20));
+    const limit = Math.max(1, Math.min(50, Number(query.limit) || 50));
     const locale = normalizeLocale(query.locale);
 
     try {
@@ -338,6 +350,11 @@ if (phoenix.discord && typeof phoenix.discord.onRequest === "function") {
 
       if (pathname === "/gifs/trending") {
         stats.trending++;
+        const cacheKey = `${prov}:${locale}`;
+        const cached = frontCache[cacheKey];
+        if (cached && (Date.now() - cached.ts) < FRONT_CACHE_TTL_MS) {
+          return { response: { status: 200, body: { categories: cached.categories, gifs: cached.gifs } } };
+        }
         if (prov === "tenor") {
           const [catsData, trData] = await Promise.all([
             tenorFetch("/categories", { type: "featured", locale }),
@@ -350,6 +367,7 @@ if (phoenix.discord && typeof phoenix.discord.onRequest === "function") {
               })).filter((c) => c.name && c.src)
             : [];
           const gifs = Array.isArray(trData.results) ? trData.results.map(mapTenorItem).filter((x) => x.src) : [];
+          if (categories.length) frontCache[cacheKey] = { categories, gifs, ts: Date.now() };
           return { response: { status: 200, body: { categories, gifs } } };
         }
         const [catsData, trData] = await Promise.all([
@@ -364,6 +382,7 @@ if (phoenix.discord && typeof phoenix.discord.onRequest === "function") {
             }).filter((c) => c.name && c.src)
           : [];
         const gifs = Array.isArray(trData.data) ? trData.data.map(mapGiphyItem).filter((x) => x.src) : [];
+        if (categories.length) frontCache[cacheKey] = { categories, gifs, ts: Date.now() };
         return { response: { status: 200, body: { categories, gifs } } };
       }
 
@@ -448,8 +467,14 @@ phoenix.onUnload(() => {
 });
 
 (async () => {
-  activeProvider = normalizeProvider(settings.provider);
-  if (activeProvider === "tenor" && !tenorCfg.key) {
+  let saved = null;
+  try {
+    if (phoenix.storage && typeof phoenix.storage.get === "function") {
+      saved = phoenix.storage.get("provider");
+    }
+  } catch (_) {}
+  activeProvider = normalizeProvider(saved || settings.provider);
+  if (!tenorCfg.key) {
     refreshTenorKey().catch(() => {});
   }
   if (!phoenix.native) {
@@ -467,8 +492,8 @@ phoenix.onUnload(() => {
           setProvider(PROVIDERS[Number(res)], true);
         }
       } catch (_) {}
-    }, 150);
-    phoenix.log.info(`[gif-switcher] v1.0.7 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
+    }, 50);
+    phoenix.log.info(`[gif-switcher] v1.0.8 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
   } catch (e) {
     phoenix.log.error("[gif-switcher] native init failed:", e);
   }

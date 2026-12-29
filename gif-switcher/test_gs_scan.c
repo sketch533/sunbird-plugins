@@ -43,6 +43,29 @@ int main(void) {
     check_u32("ley_el_make_mut",        s.ley_el_make_mut,        0x0AFBAA30u);
     check_u32("ley_el_push_child",      s.ley_el_push_child,      0x0AE2E1A0u);
     check_u32("ley_attach_handlers",    s.ley_attach_handlers,    0x0ADCA080u);
+    check_u32("read_cached_fp",         s.read_cached_fp,         0x0C6EFE00u);
+    check_u32("gif_tab_new",            s.gif_tab_new,            0x11FE47F1u);
+    check_u32("gif_tab_update",         s.gif_tab_update,         0x12016654u);
+    check_u32("gif_tab_search",         s.gif_tab_search,         0x11FE64B6u);
+    check_u32("string_clone",           s.string_clone,           0x0BAA0AF0u);
+    check_u32("app_update_entity",      s.app_update_entity,      0x0B927DA0u);
+    check_u32("get_tokio_h1",           s.get_tokio_h1,           0x0C943660u);
+    check_u32("spawn_fp_tokio",         s.spawn_fp_tokio,         0x11F86D46u);
+    check_u32("async_app_new",          s.async_app_new,          0x0B9259E0u);
+    check_u32("rust_alloc",             s.rust_alloc,             0x069901C0u);
+    check_u32("gpui_spawn_task",        s.gpui_spawn_task,        0x0CE82650u);
+    check_u32("drop_task",              s.drop_task,              0x11F94362u);
+    check_u32("fp_future_vtbl",         s.fp_future_vtbl,         0x1A4E7840u);
+    check_u32("fp_loc1",                s.fp_loc1,                0x1A4EB618u);
+    check_u32("fp_loc2",                s.fp_loc2,                0x1A4EB630u);
+    check_u32("tokio_fut_size",         s.tokio_fut_size,         0x388u);
+    check_u32("gpui_fut_size",          s.gpui_fut_size,          0x320u);
+    check_u32("self_media_format_off",  s.self_media_format_off,  0x47Fu);
+    check_u32("self_fp_task_off",       s.self_fp_task_off,       0x378u);
+    check_u32("self_mode_off",          s.self_mode_off,          0x480u);
+    check_u32("self_query_off",         s.self_query_off,         0x2A8u);
+    check_u32("app_fg_rc_off",          s.app_fg_rc_off,          0x300u);
+    check_u32("app_fg_exec_off",        s.app_fg_exec_off,        0x348u);
     check_u32("hitbox_is_hovered",      s.hitbox_is_hovered,      0x0B92D7D0u);
     check_u32("listener_grow",          s.listener_grow,          0x0025F640u);
     check_u32("div_size",               s.div_size,               0x88u);
@@ -52,7 +75,7 @@ int main(void) {
     check_u32("display",                s.display,                631u);
     check_u32("margin[3]",              s.margin[3],              560u);
 
-    char jbuf[2048];
+    char jbuf[4096];
     int jlen = gs_scan_to_json(&s, jbuf, sizeof(jbuf));
     check_bool("gs_scan_to_json > 0", jlen > 0);
     GsScan rt;
