@@ -3,8 +3,9 @@
 
 #include "sb_scan.h"
 
-#define GS_SCAN_VER  4u
-#define GS_CACHE_KEY "gs_scan_v4"
+#define GS_SCAN_VER  5u
+#define GS_CACHE_KEY "gs_scan_v5"
+#define GS_MAX_RETS  8u
 
 typedef struct GsScan {
     uint32_t ver;
@@ -14,7 +15,7 @@ typedef struct GsScan {
     /* Hook target: locate::gpui::gpui.div_child_div + return sites after call search_bar */
     uint32_t div_child_div;
     uint32_t sb_ret_cnt;
-    uint32_t sb_rets[4];
+    uint32_t sb_rets[GS_MAX_RETS];
 
     /* GPUI symbols */
     uint32_t caller_loc;
@@ -69,7 +70,7 @@ static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
     if (s->tds != mod->timestamp || s->img_size != mod->size_of_image) return false;
 
     if (!sb_in_text(mod, s->div_child_div)) return false;
-    if (s->sb_ret_cnt < 1u || s->sb_ret_cnt > 4u) return false;
+    if (s->sb_ret_cnt < 1u || s->sb_ret_cnt > GS_MAX_RETS) return false;
     for (uint32_t i = 0; i < s->sb_ret_cnt; i++) {
         if (!sb_in_text(mod, s->sb_rets[i])) return false;
     }
@@ -108,7 +109,7 @@ static inline void gs_add_sb_ret(GsScan* out, uint32_t ret) {
     for (uint32_t k = 0; k < out->sb_ret_cnt; k++) {
         if (out->sb_rets[k] == ret) return;
     }
-    if (out->sb_ret_cnt < 4u) {
+    if (out->sb_ret_cnt < GS_MAX_RETS) {
         out->sb_rets[out->sb_ret_cnt++] = ret;
     }
 }
@@ -127,32 +128,67 @@ static inline void gs_collect_sb_rets(const SbModule* mod, uint32_t fn_beg, uint
     }
 }
 
-/* Live tabbed GIF picker (inlines search_bar), anchored on "gif-category-heading-tab-slot". */
-static inline void gs_collect_tabbed_picker_ret(const SbModule* mod, GsScan* out) {
-    uint32_t str_rvas[4];
-    size_t nstr = sb_find_str_rdata(mod, "gif-category-heading-tab-slot", str_rvas, 4);
-    if (nstr == 0) return;
-    SbXref xrefs[8];
-    size_t nxref = sb_find_lea_xrefs(mod, str_rvas, nstr, xrefs, 8);
+/* Find return sites for both the standalone tabbed GIF picker ("gif-category-heading-tab-slot")
+ * and the unified ExpressionPicker ("emoji-picker-dialog") in a single .text scan. */
+static inline void gs_collect_picker_rets(const SbModule* mod, uint32_t sb_rva, GsScan* out) {
+    /* Extract Div::child<SearchBar> (0x0F54A841) dynamically as the last call in search_bar. */
+    uint32_t div_child_sb = 0;
+    uint32_t sb_beg = 0, sb_end = 0;
+    if (sb_find_func(mod, sb_rva, &sb_beg, &sb_end)) {
+        SbCall sb_calls[64];
+        size_t nsb = sb_list_calls(mod, sb_beg, sb_end, sb_calls, 64, false);
+        if (nsb > 0) div_child_sb = sb_calls[nsb - 1u].target_rva;
+    }
+
+    uint32_t tab_rvas[4] = {0}, ep_rvas[4] = {0}, targets[8] = {0};
+    size_t ntab = sb_find_str_rdata(mod, "gif-category-heading-tab-slot", tab_rvas, 4);
+    size_t nep  = sb_find_str_rdata(mod, "emoji-picker-dialog", ep_rvas, 4);
+    size_t ntargets = 0;
+    for (size_t i = 0; i < ntab && ntargets < 8u; i++) targets[ntargets++] = tab_rvas[i];
+    for (size_t i = 0; i < nep  && ntargets < 8u; i++) targets[ntargets++] = ep_rvas[i];
+    if (ntargets == 0) return;
+
+    SbXref xrefs[16];
+    size_t nxref = sb_find_lea_xrefs(mod, targets, ntargets, xrefs, 16);
     SbCall calls[768];
-    for (size_t x = 0; x < nxref && out->sb_ret_cnt < 4u; x++) {
+    for (size_t x = 0; x < nxref && out->sb_ret_cnt < GS_MAX_RETS; x++) {
         if (xrefs[x].fn_end <= xrefs[x].fn_beg) continue;
+        bool is_tab = false, is_ep = false;
+        for (size_t i = 0; i < ntab; i++) {
+            if (tab_rvas[i] == xrefs[x].target_rva) { is_tab = true; break; }
+        }
+        for (size_t i = 0; i < nep; i++) {
+            if (ep_rvas[i] == xrefs[x].target_rva) { is_ep = true; break; }
+        }
         size_t ncalls = sb_list_calls(mod, xrefs[x].fn_beg, xrefs[x].fn_end, calls, 768, false);
-        for (size_t i = 0; i + 1u < ncalls && out->sb_ret_cnt < 4u; i++) {
-            if (calls[i].target_rva != out->div_child_div ||
-                calls[i + 1u].target_rva != out->div_child_div ||
-                (calls[i + 1u].site_rva - calls[i].site_rva) > 0x40u) {
-                continue;
+        if (is_tab) {
+            for (size_t i = 0; i + 1u < ncalls && out->sb_ret_cnt < GS_MAX_RETS; i++) {
+                if (calls[i].target_rva != out->div_child_div ||
+                    calls[i + 1u].target_rva != out->div_child_div ||
+                    (calls[i + 1u].site_rva - calls[i].site_rva) > 0x40u) {
+                    continue;
+                }
+                bool has_flex = false, has_new = false;
+                for (size_t b = i; b > 0; b--) {
+                    uint32_t dist = calls[i].site_rva - calls[b - 1u].site_rva;
+                    if (dist > 0x160u) break;
+                    if (calls[b - 1u].target_rva == out->div_flex) has_flex = true;
+                    if (calls[b - 1u].target_rva == out->div_new) has_new = true;
+                }
+                if (has_flex && has_new) {
+                    gs_add_sb_ret(out, calls[i + 1u].site_rva + 5u);
+                }
             }
-            bool has_flex = false, has_new = false;
-            for (size_t b = i; b > 0; b--) {
-                uint32_t dist = calls[i].site_rva - calls[b - 1u].site_rva;
-                if (dist > 0x160u) break;
-                if (calls[b - 1u].target_rva == out->div_flex) has_flex = true;
-                if (calls[b - 1u].target_rva == out->div_new) has_new = true;
-            }
-            if (has_flex && has_new) {
-                gs_add_sb_ret(out, calls[i + 1u].site_rva + 5u);
+        }
+        if (is_ep && div_child_sb != 0) {
+            for (size_t i = 0; i < ncalls && out->sb_ret_cnt < GS_MAX_RETS; i++) {
+                if (calls[i].target_rva != div_child_sb) continue;
+                for (size_t j = i + 1u; j < ncalls && (calls[j].site_rva - calls[i].site_rva) <= 0x60u; j++) {
+                    if (calls[j].target_rva == out->div_child_div) {
+                        gs_add_sb_ret(out, calls[j].site_rva + 5u);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -187,7 +223,7 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     gs_collect_sb_rets(mod, fn_beg, fn_end, sb_rva, out->div_child_div, out);
     SbCall ucalls[512];
     size_t nucalls = sb_list_calls(mod, fn_beg, fn_end, ucalls, 512, true);
-    for (size_t i = 0; i < nucalls && out->sb_ret_cnt < 4u; i++) {
+    for (size_t i = 0; i < nucalls && out->sb_ret_cnt < GS_MAX_RETS; i++) {
         uint32_t cbeg = 0, cend = 0;
         if (!sb_find_func(mod, ucalls[i].target_rva, &cbeg, &cend)) continue;
         if (cend <= cbeg || (cend - cbeg) > 0x1000u) continue;
@@ -195,7 +231,7 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
             gs_collect_sb_rets(mod, cbeg, cend, sb_rva, out->div_child_div, out);
         }
     }
-    gs_collect_tabbed_picker_ret(mod, out);
+    gs_collect_picker_rets(mod, sb_rva, out);
     if (out->sb_ret_cnt < 1u) return false;
 
     /* 3. GPUI layout offsets */
@@ -258,7 +294,7 @@ static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
     if (!s || !buf || cap < 1024u) return 0;
     int n = snprintf(buf, cap,
         "{\"ver\":%u,\"tds\":%u,\"img_size\":%u,\"dcd\":%u,"
-        "\"src\":%u,\"sr0\":%u,\"sr1\":%u,\"sr2\":%u,\"sr3\":%u,"
+        "\"src\":%u,\"sr0\":%u,\"sr1\":%u,\"sr2\":%u,\"sr3\":%u,\"sr4\":%u,\"sr5\":%u,\"sr6\":%u,\"sr7\":%u,"
         "\"cl\":%u,\"dn\":%u,\"df\":%u,\"sm\":%u,\"ia\":%u,\"pa\":%u,\"sa\":%u,"
         "\"dsz\":%u,\"dch\":%u,\"din\":%u,\"stb\":%u,"
         "\"ai\":%u,\"jc\":%u,\"fg\":%u,\"fs\":%u,\"bg\":%u,\"bc\":%u,\"tc\":%u,"
@@ -270,6 +306,7 @@ static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
         "\"hh\":%u,\"lg\":%u,\"md\":%u}",
         s->ver, s->tds, s->img_size, s->div_child_div,
         s->sb_ret_cnt, s->sb_rets[0], s->sb_rets[1], s->sb_rets[2], s->sb_rets[3],
+        s->sb_rets[4], s->sb_rets[5], s->sb_rets[6], s->sb_rets[7],
         s->caller_loc, s->div_new, s->div_flex, s->div_style_mut, s->div_into_any, s->div_push_any, s->str_into_any,
         s->div_size, s->div_children, s->div_interactivity, s->style_bytes,
         s->align_items, s->justify_content, s->flex_grow, s->flex_shrink, s->background, s->border_color, s->text_color,
@@ -289,6 +326,7 @@ static inline bool gs_scan_from_json(const char* s, size_t len, const SbModule* 
     #define GS_J(k, field) do { if (!sb_json_get_u64(s, 0, len, (k), &v)) return false; out->field = (uint32_t)v; } while (0)
     GS_J("ver", ver); GS_J("tds", tds); GS_J("img_size", img_size); GS_J("dcd", div_child_div);
     GS_J("src", sb_ret_cnt); GS_J("sr0", sb_rets[0]); GS_J("sr1", sb_rets[1]); GS_J("sr2", sb_rets[2]); GS_J("sr3", sb_rets[3]);
+    GS_J("sr4", sb_rets[4]); GS_J("sr5", sb_rets[5]); GS_J("sr6", sb_rets[6]); GS_J("sr7", sb_rets[7]);
     GS_J("cl", caller_loc); GS_J("dn", div_new); GS_J("df", div_flex); GS_J("sm", div_style_mut);
     GS_J("ia", div_into_any); GS_J("pa", div_push_any); GS_J("sa", str_into_any);
     GS_J("dsz", div_size); GS_J("dch", div_children); GS_J("din", div_interactivity); GS_J("stb", style_bytes);
