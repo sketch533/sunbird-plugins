@@ -346,7 +346,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.3: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.4: PE parse failed");
         return -2;
     }
 
@@ -361,7 +361,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.3: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.4: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -379,7 +379,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.3: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.4: locator scan failed");
         return -3;
     }
 
@@ -402,13 +402,13 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     void* target = (void*)(base + (uintptr_t)g_scan.div_child_div);
     if (g_api.hook(g_api.context, target, (void*)div_child_div_detour, (void**)&g_orig_div_child_div) != 0 ||
         !g_orig_div_child_div) {
-        sb_log(0, "gif-switcher v1.0.3: failed to hook div_child_div");
+        sb_log(0, "gif-switcher v1.0.4: failed to hook div_child_div");
         return -4;
     }
 
     InterlockedExchange(&g_live, 1);
     char msg[160];
-    snprintf(msg, sizeof(msg), "gif-switcher v1.0.3: ready (c=%s dcd=0x%08X rets=%u)",
+    snprintf(msg, sizeof(msg), "gif-switcher v1.0.4: ready (c=%s dcd=0x%08X rets=%u)",
              tag, g_scan.div_child_div, g_sb_ret_cnt);
     sb_log(2, msg);
     return 0;
@@ -449,7 +449,7 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
     char out[224];
     snprintf(out, sizeof(out),
-             "v1.0.3 c=%s hook=%d show=%ld prov=%s rets=%u renders=%lld clicks=%lld",
+             "v1.0.4 c=%s hook=%d show=%ld prov=%s rets=%u renders=%lld clicks=%lld",
              g_cache_tag,
              g_orig_div_child_div != NULL,
              (long)show,

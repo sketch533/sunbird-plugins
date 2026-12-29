@@ -3,8 +3,8 @@
 
 #include "sb_scan.h"
 
-#define GS_SCAN_VER  3u
-#define GS_CACHE_KEY "gs_scan_v3"
+#define GS_SCAN_VER  4u
+#define GS_CACHE_KEY "gs_scan_v4"
 
 typedef struct GsScan {
     uint32_t ver;
@@ -104,6 +104,15 @@ static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
     return true;
 }
 
+static inline void gs_add_sb_ret(GsScan* out, uint32_t ret) {
+    for (uint32_t k = 0; k < out->sb_ret_cnt; k++) {
+        if (out->sb_rets[k] == ret) return;
+    }
+    if (out->sb_ret_cnt < 4u) {
+        out->sb_rets[out->sb_ret_cnt++] = ret;
+    }
+}
+
 static inline void gs_collect_sb_rets(const SbModule* mod, uint32_t fn_beg, uint32_t fn_end,
                                       uint32_t sb_rva, uint32_t dcd_rva, GsScan* out) {
     SbCall calls[768];
@@ -112,15 +121,39 @@ static inline void gs_collect_sb_rets(const SbModule* mod, uint32_t fn_beg, uint
         if (calls[i].target_rva != sb_rva) continue;
         for (size_t j = i + 1; j < ncalls && calls[j].site_rva - calls[i].site_rva <= 0x80u; j++) {
             if (calls[j].target_rva != dcd_rva) continue;
-            uint32_t ret = calls[j].site_rva + 5u;
-            bool dup = false;
-            for (uint32_t k = 0; k < out->sb_ret_cnt; k++) {
-                if (out->sb_rets[k] == ret) { dup = true; break; }
-            }
-            if (!dup && out->sb_ret_cnt < 4u) {
-                out->sb_rets[out->sb_ret_cnt++] = ret;
-            }
+            gs_add_sb_ret(out, calls[j].site_rva + 5u);
             break;
+        }
+    }
+}
+
+/* Live tabbed GIF picker (inlines search_bar), anchored on "gif-category-heading-tab-slot". */
+static inline void gs_collect_tabbed_picker_ret(const SbModule* mod, GsScan* out) {
+    uint32_t str_rvas[4];
+    size_t nstr = sb_find_str_rdata(mod, "gif-category-heading-tab-slot", str_rvas, 4);
+    if (nstr == 0) return;
+    SbXref xrefs[8];
+    size_t nxref = sb_find_lea_xrefs(mod, str_rvas, nstr, xrefs, 8);
+    SbCall calls[768];
+    for (size_t x = 0; x < nxref && out->sb_ret_cnt < 4u; x++) {
+        if (xrefs[x].fn_end <= xrefs[x].fn_beg) continue;
+        size_t ncalls = sb_list_calls(mod, xrefs[x].fn_beg, xrefs[x].fn_end, calls, 768, false);
+        for (size_t i = 0; i + 1u < ncalls && out->sb_ret_cnt < 4u; i++) {
+            if (calls[i].target_rva != out->div_child_div ||
+                calls[i + 1u].target_rva != out->div_child_div ||
+                (calls[i + 1u].site_rva - calls[i].site_rva) > 0x40u) {
+                continue;
+            }
+            bool has_flex = false, has_new = false;
+            for (size_t b = i; b > 0; b--) {
+                uint32_t dist = calls[i].site_rva - calls[b - 1u].site_rva;
+                if (dist > 0x160u) break;
+                if (calls[b - 1u].target_rva == out->div_flex) has_flex = true;
+                if (calls[b - 1u].target_rva == out->div_new) has_new = true;
+            }
+            if (has_flex && has_new) {
+                gs_add_sb_ret(out, calls[i + 1u].site_rva + 5u);
+            }
         }
     }
 }
@@ -162,6 +195,7 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
             gs_collect_sb_rets(mod, cbeg, cend, sb_rva, out->div_child_div, out);
         }
     }
+    gs_collect_tabbed_picker_ret(mod, out);
     if (out->sb_ret_cnt < 1u) return false;
 
     /* 3. GPUI layout offsets */
