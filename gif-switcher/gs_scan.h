@@ -3,8 +3,8 @@
 
 #include "sb_scan.h"
 
-#define GS_SCAN_VER  6u
-#define GS_CACHE_KEY "gs_scan_v6"
+#define GS_SCAN_VER  7u
+#define GS_CACHE_KEY "gs_scan_v7"
 
 typedef struct GsScan {
     uint32_t ver;
@@ -15,11 +15,19 @@ typedef struct GsScan {
     uint32_t ley_el_child;
     uint32_t ley_sb_add_ret;
     uint32_t ley_el_new;
+    uint32_t ley_el_id;
     uint32_t ley_el_style_mut;
     uint32_t ley_el_make_mut;
     uint32_t ley_el_push_child;
-    uint32_t ley_el_interaction_mut;
-    uint32_t ley_md_grow;
+    uint32_t ley_attach_handlers;
+
+    /* GPUI symbols & layout offsets (from locators.json) */
+    uint32_t div_style_mut;
+    uint32_t div_size;
+    uint32_t div_interactivity;
+    uint32_t hitbox_is_hovered;
+    uint32_t listener_grow;
+    uint32_t mouse_down_listeners;
 
     /* GPUI/Leyline StyleRefinement offsets from locators.json */
     uint32_t style_bytes;
@@ -44,6 +52,14 @@ typedef struct GsScan {
     uint32_t corner_radii[4];
 } GsScan;
 
+static inline bool gs_va_to_rva(const SbLocators* loc, const SbModule* mod, uint64_t va, uint32_t* out_rva) {
+    if (!loc || !mod || !out_rva || va < loc->saved_base) return false;
+    uint64_t rva = (va - loc->saved_base) + (uint64_t)mod->first_sec_va;
+    if (rva == 0 || rva >= (uint64_t)mod->size_of_image) return false;
+    *out_rva = (uint32_t)rva;
+    return true;
+}
+
 static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
     if (!mod || !s) return false;
     if (s->ver != GS_SCAN_VER) return false;
@@ -52,11 +68,23 @@ static inline bool gs_scan_valid(const SbModule* mod, const GsScan* s) {
     if (!sb_in_text(mod, s->ley_el_child) ||
         !sb_in_text(mod, s->ley_sb_add_ret) ||
         !sb_in_text(mod, s->ley_el_new) ||
+        !sb_in_text(mod, s->ley_el_id) ||
         !sb_in_text(mod, s->ley_el_style_mut) ||
         !sb_in_text(mod, s->ley_el_make_mut) ||
         !sb_in_text(mod, s->ley_el_push_child) ||
-        !sb_in_text(mod, s->ley_el_interaction_mut) ||
-        !sb_in_text(mod, s->ley_md_grow)) {
+        !sb_in_text(mod, s->ley_attach_handlers)) {
+        return false;
+    }
+
+    if (!sb_in_text(mod, s->div_style_mut) ||
+        !sb_in_text(mod, s->hitbox_is_hovered) ||
+        !sb_in_text(mod, s->listener_grow)) {
+        return false;
+    }
+
+    if (s->div_size == 0 || s->div_size > 256u ||
+        s->div_interactivity == 0 || s->div_interactivity >= s->div_size ||
+        s->mouse_down_listeners == 0 || s->mouse_down_listeners > 4096u) {
         return false;
     }
 
@@ -91,11 +119,24 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     memset(out, 0, sizeof(*out));
     if (!mod || !loc || !sb_sec_has(&mod->text) || !sb_sec_has(&mod->rdata)) return false;
 
-    /* 1. StyleRefinement layout offsets (shared between GPUI and Leyline) */
-    size_t ok_s = 0, ok_e = 0, ss = 0, se = 0;
+    size_t ok_s = 0, ok_e = 0;
     uint64_t v = 0;
+
+    /* 1. GPUI symbols */
+    if (!sb_loc_get_ok(loc, "locate::gpui::gpui", &ok_s, &ok_e)) return false;
+    if (!sb_json_get_u64(loc->buf, ok_s, ok_e, "div_style_mut", &v) ||
+        !gs_va_to_rva(loc, mod, v, &out->div_style_mut)) {
+        return false;
+    }
+
+    /* 2. GPUI Div & StyleRefinement layout offsets (StyleRefinement shared with Leyline) */
+    size_t ds = 0, de = 0, ss = 0, se = 0;
     if (!sb_loc_get_ok(loc, "gpui_layout::gpui_layouts", &ok_s, &ok_e)) return false;
+    if (!sb_json_find_field(loc->buf, ok_s, ok_e, "div", &ds, &de)) return false;
     if (!sb_json_find_field(loc->buf, ok_s, ok_e, "style", &ss, &se)) return false;
+
+    if (!sb_json_get_u64(loc->buf, ds, de, "size", &v)) return false;          out->div_size = (uint32_t)v;
+    if (!sb_json_get_u64(loc->buf, ds, de, "interactivity", &v)) return false; out->div_interactivity = (uint32_t)v;
 
     if (!sb_json_get_u64(loc->buf, ss, se, "bytes", &v)) return false;           out->style_bytes = (uint32_t)v;
     if (!sb_json_get_u64(loc->buf, ss, se, "display", &v)) return false;         out->display = (uint32_t)v;
@@ -126,7 +167,23 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     if (!sb_json_get_u64_arr(loc->buf, ss, se, "corner_radii", a4, 4)) return false;
     for (int i = 0; i < 4; i++) out->corner_radii[i] = (uint32_t)a4[i];
 
-    /* 2. Anchor on "gif-picker-header-row" inside Leyline GifPicker */
+    /* 3. GPUI click listener symbols from modal::modal.dismiss */
+    if (!sb_loc_get_ok(loc, "modal::modal", &ok_s, &ok_e)) return false;
+    size_t dis_s = 0, dis_e = 0, lp_s = 0, lp_e = 0;
+    if (!sb_json_find_field(loc->buf, ok_s, ok_e, "dismiss", &dis_s, &dis_e)) return false;
+    if (!sb_json_get_u64(loc->buf, dis_s, dis_e, "hitbox_is_hovered", &v) ||
+        !gs_va_to_rva(loc, mod, v, &out->hitbox_is_hovered)) {
+        return false;
+    }
+    if (!sb_json_get_u64(loc->buf, dis_s, dis_e, "mouse_down_listeners", &v)) return false;
+    out->mouse_down_listeners = (uint32_t)v;
+    if (!sb_json_find_field(loc->buf, dis_s, dis_e, "listener_push", &lp_s, &lp_e)) return false;
+    if (!sb_json_get_u64(loc->buf, lp_s, lp_e, "Grow", &v) ||
+        !gs_va_to_rva(loc, mod, v, &out->listener_grow)) {
+        return false;
+    }
+
+    /* 4. Anchor on "gif-picker-header-row" inside Leyline GifPicker */
     uint32_t str_rvas[4] = {0};
     size_t nstr = sb_find_str_rdata(mod, "gif-picker-header-row", str_rvas, 4);
     if (nstr == 0) return false;
@@ -144,13 +201,18 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     }
     if (!site || site < 0x30u) return false;
 
-    /* 3. ley_el_new: last call in [site - 0x30 .. site] */
+    /* 5. ley_el_new: last call in [site - 0x30 .. site] */
     SbCall pre_calls[16];
     size_t npre = sb_list_calls(mod, site - 0x30u, site, pre_calls, 16, false);
     if (npre == 0) return false;
     out->ley_el_new = sb_follow_jmp(mod, pre_calls[npre - 1u].target_rva);
 
-    /* 4. ley_el_style_mut: find flex() helper in [site .. site + 0x60] writing byte 1 at style.display */
+    /* 6. ley_el_id: 1st call in [site .. site + 0x20] */
+    SbCall id_calls[4];
+    if (sb_list_calls(mod, site, site + 0x20u, id_calls, 4, false) < 1u) return false;
+    out->ley_el_id = sb_follow_jmp(mod, id_calls[0].target_rva);
+
+    /* 7. ley_el_style_mut: find flex() helper in [site .. site + 0x60] writing byte 1 at style.display */
     SbCall post_calls[24];
     size_t npost = sb_list_calls(mod, site, site + 0x60u, post_calls, 24, false);
     uint8_t pat_disp[7] = { 0xC6, 0x80, 0, 0, 0, 0, 0x01 };
@@ -176,7 +238,7 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     }
     if (!out->ley_el_style_mut) return false;
 
-    /* 5. ley_el_make_mut: 1st call inside ley_el_style_mut */
+    /* 8. ley_el_make_mut: 1st call inside ley_el_style_mut */
     {
         uint32_t sb_ = 0, se_ = 0;
         SbCall sm_calls[8];
@@ -185,7 +247,7 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
         out->ley_el_make_mut = sb_follow_jmp(mod, sm_calls[0].target_rva);
     }
 
-    /* 6. ley_el_child & ley_sb_add_ret: first adjacent duplicate call pair in [site + 0x40 .. site + 0x100] */
+    /* 9. ley_el_child & ley_sb_add_ret: first adjacent duplicate call pair in [site + 0x40 .. site + 0x100] */
     SbCall add_calls[32];
     size_t nadd = sb_list_calls(mod, site + 0x40u, site + 0x100u, add_calls, 32, false);
     for (size_t i = 0; i + 1u < nadd; i++) {
@@ -198,7 +260,7 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
     }
     if (!out->ley_el_child || !out->ley_sb_add_ret) return false;
 
-    /* 7. ley_el_push_child: 2nd call inside ley_el_child */
+    /* 10. ley_el_push_child: 2nd call inside ley_el_child */
     {
         uint32_t cb = 0, ce = 0;
         SbCall ch_calls[8];
@@ -207,46 +269,33 @@ static inline bool gs_scan_resolve(const SbModule* mod, const SbLocators* loc, G
         out->ley_el_push_child = sb_follow_jmp(mod, ch_calls[1].target_rva);
     }
 
-    /* 8. ley_el_interaction_mut: unique 23-byte Interaction init sequence in .text */
+    /* 11. ley_attach_handlers: unique 44-byte sequence inside Leyline's GPUI Div builder */
     uint32_t text_beg = mod->text.va;
     uint32_t text_end = mod->text.va + sb_sec_scan_size(mod, &mod->text);
-    static const uint8_t pat_inter[] = {
-        0x48, 0xC7, 0x00, 0x02, 0x00, 0x00, 0x00,
-        0x48, 0xC7, 0x40, 0x18, 0xFF, 0xFF, 0xFF, 0xFF,
-        0x48, 0xC7, 0x40, 0x30, 0xFF, 0xFF, 0xFF, 0xFF
+    static const uint8_t pat_att[44] = {
+        0x48, 0x8B, 0x81, 0xA8, 0x00, 0x00, 0x00,
+        0x48, 0xC7, 0xC6, 0xFF, 0xFF, 0xFF, 0xFF,
+        0x48, 0x85, 0xC0,
+        0x0F, 0x84, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0x8B, 0x80, 0x98, 0x02, 0x00, 0x00,
+        0x48, 0x85, 0xC0,
+        0x0F, 0x84, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0x83, 0x78, 0x30, 0xFF
     };
-    uint32_t inter_hit = 0, ibeg = 0, iend = 0;
-    if (!sb_find_pattern(mod, text_beg, text_end, pat_inter, NULL, sizeof(pat_inter), &inter_hit)) return false;
-    if (!sb_find_func(mod, inter_hit, &ibeg, &iend)) return false;
-    out->ley_el_interaction_mut = ibeg;
-
-    /* 9. ley_md_grow: unique 24-byte mouse-down Vec init sequence in .text, then 1st call in [hit .. hit + 0x60] */
-    static const uint8_t pat_md_init[] = {
-        0x49, 0xC7, 0x47, 0x30, 0x00, 0x00, 0x00, 0x00,
-        0x49, 0xC7, 0x47, 0x38, 0x08, 0x00, 0x00, 0x00,
-        0x49, 0xC7, 0x47, 0x40, 0x00, 0x00, 0x00, 0x00
+    static const uint8_t mask_att[44] = {
+        1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1,
+        1, 1, 0, 0, 0, 0,
+        1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1,
+        1, 1, 0, 0, 0, 0,
+        1, 1, 1, 1, 1
     };
-    uint32_t md_hit = 0;
-    if (sb_find_pattern(mod, text_beg, text_end, pat_md_init, NULL, sizeof(pat_md_init), &md_hit)) {
-        SbCall md_calls[8];
-        if (sb_list_calls(mod, md_hit, md_hit + 0x60u, md_calls, 8, false) >= 1u) {
-            out->ley_md_grow = sb_follow_jmp(mod, md_calls[0].target_rva);
-        }
-    }
-    if (!out->ley_md_grow) {
-        static const uint8_t pat_grow24[] = {
-            0x48, 0x83, 0xEC, 0x28,
-            0x48, 0x8B, 0x11,
-            0x48, 0xC7, 0x44, 0x24, 0x20, 0x18, 0x00, 0x00, 0x00,
-            0x41, 0xB8, 0x01, 0x00, 0x00, 0x00,
-            0x41, 0xB9, 0x08, 0x00, 0x00, 0x00,
-            0xE8
-        };
-        uint32_t ghit = 0;
-        if (sb_find_pattern(mod, text_beg, text_end, pat_grow24, NULL, sizeof(pat_grow24), &ghit)) {
-            out->ley_md_grow = ghit;
-        }
-    }
+    uint32_t att_hit = 0, abeg = 0, aend = 0;
+    if (!sb_find_pattern(mod, text_beg, text_end, pat_att, mask_att, sizeof(pat_att), &att_hit)) return false;
+    if (!sb_find_func(mod, att_hit, &abeg, &aend)) return false;
+    out->ley_attach_handlers = abeg;
 
     out->ver = GS_SCAN_VER;
     out->tds = mod->timestamp;
@@ -258,7 +307,8 @@ static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
     if (!s || !buf || cap < 1024u) return 0;
     int n = snprintf(buf, cap,
         "{\"ver\":%u,\"tds\":%u,\"img_size\":%u,"
-        "\"lc\":%u,\"lsr\":%u,\"ln\":%u,\"lsm\":%u,\"lmm\":%u,\"lpc\":%u,\"lim\":%u,\"lmg\":%u,"
+        "\"lc\":%u,\"lsr\":%u,\"ln\":%u,\"lid\":%u,\"lsm\":%u,\"lmm\":%u,\"lpc\":%u,\"lah\":%u,"
+        "\"dsm\":%u,\"dsz\":%u,\"din\":%u,\"hh\":%u,\"lg\":%u,\"md\":%u,"
         "\"stb\":%u,\"dsp\":%u,\"ai\":%u,\"jc\":%u,\"fg\":%u,\"fs\":%u,"
         "\"bg\":%u,\"bc\":%u,\"tc\":%u,\"fz\":%u,\"lh\":%u,\"fw\":%u,\"mc\":%u,\"ox\":%u,"
         "\"g0\":%u,\"g1\":%u,\"m0\":%u,\"m1\":%u,"
@@ -267,8 +317,10 @@ static inline int gs_scan_to_json(const GsScan* s, char* buf, size_t cap) {
         "\"b0\":%u,\"b1\":%u,\"b2\":%u,\"b3\":%u,"
         "\"r0\":%u,\"r1\":%u,\"r2\":%u,\"r3\":%u}",
         s->ver, s->tds, s->img_size,
-        s->ley_el_child, s->ley_sb_add_ret, s->ley_el_new, s->ley_el_style_mut,
-        s->ley_el_make_mut, s->ley_el_push_child, s->ley_el_interaction_mut, s->ley_md_grow,
+        s->ley_el_child, s->ley_sb_add_ret, s->ley_el_new, s->ley_el_id,
+        s->ley_el_style_mut, s->ley_el_make_mut, s->ley_el_push_child, s->ley_attach_handlers,
+        s->div_style_mut, s->div_size, s->div_interactivity,
+        s->hitbox_is_hovered, s->listener_grow, s->mouse_down_listeners,
         s->style_bytes, s->display, s->align_items, s->justify_content, s->flex_grow, s->flex_shrink,
         s->background, s->border_color, s->text_color, s->font_size, s->line_height, s->font_weight,
         s->mouse_cursor, s->overflow_x,
@@ -286,9 +338,11 @@ static inline bool gs_scan_from_json(const char* s, size_t len, const SbModule* 
     uint64_t v = 0;
     #define GS_J(k, field) do { if (!sb_json_get_u64(s, 0, len, (k), &v)) return false; out->field = (uint32_t)v; } while (0)
     GS_J("ver", ver); GS_J("tds", tds); GS_J("img_size", img_size);
-    GS_J("lc", ley_el_child); GS_J("lsr", ley_sb_add_ret); GS_J("ln", ley_el_new);
+    GS_J("lc", ley_el_child); GS_J("lsr", ley_sb_add_ret); GS_J("ln", ley_el_new); GS_J("lid", ley_el_id);
     GS_J("lsm", ley_el_style_mut); GS_J("lmm", ley_el_make_mut); GS_J("lpc", ley_el_push_child);
-    GS_J("lim", ley_el_interaction_mut); GS_J("lmg", ley_md_grow);
+    GS_J("lah", ley_attach_handlers);
+    GS_J("dsm", div_style_mut); GS_J("dsz", div_size); GS_J("din", div_interactivity);
+    GS_J("hh", hitbox_is_hovered); GS_J("lg", listener_grow); GS_J("md", mouse_down_listeners);
     GS_J("stb", style_bytes); GS_J("dsp", display); GS_J("ai", align_items); GS_J("jc", justify_content);
     GS_J("fg", flex_grow); GS_J("fs", flex_shrink);
     GS_J("bg", background); GS_J("bc", border_color); GS_J("tc", text_color);

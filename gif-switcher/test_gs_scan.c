@@ -38,11 +38,16 @@ int main(void) {
     check_u32("ley_el_child",           s.ley_el_child,           0x0E890682u);
     check_u32("ley_sb_add_ret",         s.ley_sb_add_ret,         0x1200D24Cu);
     check_u32("ley_el_new",             s.ley_el_new,             0x0AF97D60u);
+    check_u32("ley_el_id",              s.ley_el_id,              0x00044C14u);
     check_u32("ley_el_style_mut",       s.ley_el_style_mut,       0x0E95FEFFu);
     check_u32("ley_el_make_mut",        s.ley_el_make_mut,        0x0AFBAA30u);
     check_u32("ley_el_push_child",      s.ley_el_push_child,      0x0AE2E1A0u);
-    check_u32("ley_el_interaction_mut", s.ley_el_interaction_mut, 0x0AE2D480u);
-    check_u32("ley_md_grow",            s.ley_md_grow,            0x008B5160u);
+    check_u32("ley_attach_handlers",    s.ley_attach_handlers,    0x0ADCA080u);
+    check_u32("hitbox_is_hovered",      s.hitbox_is_hovered,      0x0B92D7D0u);
+    check_u32("listener_grow",          s.listener_grow,          0x0025F640u);
+    check_u32("div_size",               s.div_size,               0x88u);
+    check_u32("div_interactivity",      s.div_interactivity,      8u);
+    check_u32("mouse_down_listeners",   s.mouse_down_listeners,   408u);
     check_u32("style_bytes",            s.style_bytes,            640u);
     check_u32("display",                s.display,                631u);
     check_u32("margin[3]",              s.margin[3],              560u);
