@@ -48,12 +48,12 @@ int main(void) {
 #include "../common/sb_scan.h"
 #include "gs_scan.h"
 
-#define PHASE_BUBBLE     0u
+#define LEY_DISPLAY_FLEX 1u
 #define ALIGN_CENTER     4u
 #define JUSTIFY_CENTER   4u
 #define CURSOR_POINTER   5u
 #define OVERFLOW_HIDDEN  1u
-#define W_FULL           0x3F80000000000002ULL
+#define MOUSE_BTN_LEFT   2u
 
 static inline uint64_t gpui_px(float px) {
     uint32_t bits = 0;
@@ -61,26 +61,20 @@ static inline uint64_t gpui_px(float px) {
     return ((uint64_t)bits) << 32;
 }
 
-typedef struct __attribute__((aligned(16))) { uint8_t b[256]; } RawDiv;
-typedef struct __attribute__((aligned(8)))  { uint8_t b[32];  } RawAnyElement;
+typedef struct __attribute__((aligned(8))) {
+    uint32_t    tag;       /* +0x00 = 1 (Text) */
+    uint32_t    pad0;      /* +0x04 = 0 */
+    uint8_t     ss_tag;    /* +0x08 = 0x18 (SharedString::STATIC) */
+    uint8_t     ss_pad[7]; /* +0x09 = 0 */
+    const char* ptr;       /* +0x10 */
+    size_t      len;       /* +0x18 */
+} LeyTextChild;
 
 typedef struct __attribute__((aligned(8))) {
-    uint8_t tag;
-    uint8_t pad[7];
-    const char* ptr;
-    size_t len;
-} SharedString;
-
-typedef struct {
-    void* data;
-    const void* vtbl;
-} ListenerSlot;
-
-typedef struct {
-    size_t        cap;   /* +0x00 (RawVecInner.cap) */
-    ListenerSlot* ptr;   /* +0x08 (RawVecInner.ptr) */
-    size_t        len;   /* +0x10 (Vec.len) */
-} ListenerVec;
+    uint64_t strong; /* +0x00 */
+    uint64_t weak;   /* +0x08 */
+    uint64_t prov;   /* +0x10 */
+} LeyRcBox;
 
 typedef struct {
     const void* drop;
@@ -92,33 +86,46 @@ typedef struct {
     const void* pad;
 } RcFnVtbl;
 
-typedef RawDiv*  (*DivChildDivFn)(RawDiv* out, RawDiv* parent, RawDiv* child);
-typedef void*    (*DivNewFn)(RawDiv* out, const void* caller_loc);
-typedef void*    (*DivMutFn)(RawDiv* out, RawDiv* div);
-typedef uint8_t* (*DivStyleMutFn)(RawDiv* div);
-typedef void*    (*DivIntoAnyFn)(RawAnyElement* sret, RawDiv* div);
-typedef void     (*DivPushAnyFn)(void* children, RawAnyElement* child);
-typedef void*    (*StrIntoAnyFn)(RawAnyElement* sret, SharedString* ss);
-typedef bool     (*IsHoveredFn)(const void* hitbox, const void* window);
-typedef void     (*VecGrowFn)(ListenerVec* vec);
+typedef struct __attribute__((aligned(8))) {
+    uint8_t         button;   /* +0x00 = 2 (MouseButton::Left) */
+    uint8_t         pad[7];   /* +0x01 */
+    LeyRcBox*       rc_data;  /* +0x08 */
+    const RcFnVtbl* vtbl;     /* +0x10 */
+} LeyMouseDownEntry;
+
+typedef struct {
+    size_t             cap; /* +0x00 (RawVecInner.cap; (size_t)-1 = None) */
+    LeyMouseDownEntry* ptr; /* +0x08 (RawVecInner.ptr) */
+    size_t             len; /* +0x10 (Vec.len) */
+} LeyMouseDownVec;
+
+_Static_assert(sizeof(LeyTextChild) == 32, "LeyTextChild size");
+_Static_assert(sizeof(LeyMouseDownEntry) == 24, "LeyMouseDownEntry size");
+_Static_assert(offsetof(LeyRcBox, prov) == 16, "LeyRcBox.prov offset");
+_Static_assert(offsetof(LeyMouseDownEntry, rc_data) == 8, "LeyMouseDownEntry.rc_data offset");
+_Static_assert(offsetof(LeyMouseDownEntry, vtbl) == 16, "LeyMouseDownEntry.vtbl offset");
+
+typedef void*    (*LeyElChildFn)(void* parent, void* child);
+typedef void*    (*LeyElNewFn)(void);
+typedef uint8_t* (*LeyElStyleMutFn)(void** el_slot);
+typedef void*    (*LeyElMakeMutFn)(void** el_slot);
+typedef void     (*LeyElPushChildFn)(void* inner, const void* ley_child);
+typedef uint8_t* (*LeyElInteractionMutFn)(void* inner);
+typedef void     (*LeyMdGrowFn)(LeyMouseDownVec* vec);
 
 static SunbirdApi g_api;
 static GsScan g_scan;
 static char g_cache_tag[24] = "none";
 static volatile LONG g_live = 0;
 
-static volatile DivChildDivFn g_orig_div_child_div = NULL;
-static uint32_t               g_sb_ret_cnt         = 0;
-static uintptr_t              g_sb_ret_vas[GS_MAX_RETS] = {0};
-static const void*   g_caller_loc      = NULL;
-static DivNewFn      g_div_new         = NULL;
-static DivMutFn      g_div_flex        = NULL;
-static DivStyleMutFn g_div_style_mut   = NULL;
-static DivIntoAnyFn  g_div_into_any    = NULL;
-static DivPushAnyFn  g_div_push_any    = NULL;
-static StrIntoAnyFn  g_str_into_any    = NULL;
-static IsHoveredFn   g_is_hovered      = NULL;
-static VecGrowFn     g_listener_grow   = NULL;
+static volatile LeyElChildFn  g_orig_ley_el_child      = NULL;
+static uintptr_t              g_ley_sb_add_ret_va      = 0;
+static LeyElNewFn             g_ley_el_new             = NULL;
+static LeyElStyleMutFn        g_ley_el_style_mut       = NULL;
+static LeyElMakeMutFn         g_ley_el_make_mut        = NULL;
+static LeyElPushChildFn       g_ley_el_push_child      = NULL;
+static LeyElInteractionMutFn  g_ley_el_interaction_mut = NULL;
+static LeyMdGrowFn            g_ley_md_grow            = NULL;
 
 static volatile LONG g_cfg_show_bar     = 1;
 static volatile LONG g_provider         = 0;  /* 0 = Tenor, 1 = Giphy, 2 = Klipy */
@@ -128,6 +135,12 @@ static volatile LONG64 g_stat_clicks     = 0;
 
 static const char* const k_labels[3] = { "Tenor", "Giphy", "Klipy" };
 static const size_t k_label_lens[3]  = { 5, 5, 5 };
+
+static LeyRcBox g_rc_boxes[3] = {
+    { 0x40000000ULL, 1ULL, 0ULL },
+    { 0x40000000ULL, 1ULL, 1ULL },
+    { 0x40000000ULL, 1ULL, 2ULL },
+};
 
 static void sb_log(uint32_t level, const char* msg) {
     if (g_api.log && msg) g_api.log(g_api.context, level, (const uint8_t*)msg, strlen(msg));
@@ -164,18 +177,66 @@ static inline void st_put_solid_bg(uint8_t* st, const float hsla[4]) {
     }
 }
 
-static void push_div_child(RawDiv* parent, RawDiv* child) {
-    RawAnyElement any;
-    memset(&any, 0, sizeof(any));
-    g_div_into_any(&any, child);
-    g_div_push_any((uint8_t*)parent + g_scan.div_children, &any);
+static void noop_drop(void* data) { (void)data; }
+
+static void on_ley_pill_down(const uint64_t* prov_ptr, const void* event, const void* window, void* app) {
+    (void)event; (void)window; (void)app;
+    if (InterlockedCompareExchange(&g_live, 0, 0) == 0) return;
+    if (!prov_ptr) return;
+    uint64_t p = *prov_ptr;
+    if (p > 2u) return;
+    InterlockedExchange(&g_provider, (LONG)p);
+    InterlockedExchange(&g_pending_provider, (LONG)p);
+    InterlockedIncrement64(&g_stat_clicks);
+    if (g_api.redraw) g_api.redraw(g_api.context);
 }
 
-static RawDiv make_text_div(const char* text, size_t len, float font_px, float line_px, float weight, const float color[4]) {
-    RawDiv d;
-    memset(&d, 0, sizeof(d));
-    g_div_new(&d, g_caller_loc);
-    uint8_t* st = g_div_style_mut(&d);
+static const RcFnVtbl g_ley_down_vtbl = {
+    (const void*)noop_drop,
+    (const void*)8,
+    (const void*)8,
+    (const void*)on_ley_pill_down,
+    (const void*)on_ley_pill_down,
+    (const void*)on_ley_pill_down,
+    NULL
+};
+
+static void ley_attach_mouse_down(void** el_slot, int prov) {
+    if (!el_slot || !*el_slot || prov < 0 || prov > 2) return;
+    if (!g_ley_el_make_mut || !g_ley_el_interaction_mut || !g_ley_md_grow) return;
+
+    void* inner = g_ley_el_make_mut(el_slot);
+    if (!inner) return;
+    uint8_t* inter = g_ley_el_interaction_mut(inner);
+    if (!inter) return;
+
+    LeyMouseDownVec* vec = (LeyMouseDownVec*)(inter + 0x30u);
+    if (vec->cap == (size_t)-1) {
+        vec->cap = 0;
+        vec->ptr = (LeyMouseDownEntry*)(uintptr_t)8u;
+        vec->len = 0;
+    }
+    if (vec->len == vec->cap) {
+        g_ley_md_grow(vec);
+    }
+    if (!vec->ptr || (uintptr_t)vec->ptr <= 8u || vec->len >= vec->cap) return;
+
+    g_rc_boxes[prov].strong = 0x40000000ULL;
+    g_rc_boxes[prov].weak   = 1ULL;
+    g_rc_boxes[prov].prov   = (uint64_t)prov;
+
+    LeyMouseDownEntry* dst = &vec->ptr[vec->len];
+    dst->button  = MOUSE_BTN_LEFT;
+    memset(dst->pad, 0, sizeof(dst->pad));
+    dst->rc_data = &g_rc_boxes[prov];
+    dst->vtbl    = &g_ley_down_vtbl;
+    vec->len++;
+}
+
+static void* make_ley_text(const char* text, size_t len, float font_px, float line_px, float weight, const float color[4]) {
+    void* el = g_ley_el_new();
+    if (!el) return NULL;
+    uint8_t* st = g_ley_el_style_mut(&el);
     if (st) {
         st_put_u64(st, g_scan.font_size, gpui_px(font_px));
         st_put_u64(st, g_scan.line_height, gpui_px(line_px));
@@ -184,113 +245,50 @@ static RawDiv make_text_div(const char* text, size_t len, float font_px, float l
         st_put_float_opt(st, g_scan.flex_shrink, 0.0f);
         st_put_u8(st, g_scan.overflow_x, OVERFLOW_HIDDEN);
     }
-    SharedString ss;
-    memset(&ss, 0, sizeof(ss));
-    ss.tag = 0x18; /* SharedString::STATIC */
-    ss.ptr = text;
-    ss.len = len;
-    RawAnyElement any;
-    memset(&any, 0, sizeof(any));
-    g_str_into_any(&any, &ss);
-    g_div_push_any((uint8_t*)&d + g_scan.div_children, &any);
-    return d;
+    LeyTextChild tc;
+    memset(&tc, 0, sizeof(tc));
+    tc.tag    = 1u;
+    tc.ss_tag = 0x18u;
+    tc.ptr    = text;
+    tc.len    = len;
+    void* inner = g_ley_el_make_mut(&el);
+    if (inner) g_ley_el_push_child(inner, &tc);
+    return el;
 }
 
-static void noop_drop(void* data) { (void)data; }
-
-static void on_pill_mouse_down(void* data, const void* event, uint8_t phase,
-                               const void* hitbox, const void* window, void* app) {
-    (void)event; (void)app;
-    if (InterlockedCompareExchange(&g_live, 0, 0) == 0) return;
-    if (phase != PHASE_BUBBLE || !hitbox || !window || !g_is_hovered) return;
-    if (!g_is_hovered(hitbox, window)) return;
-
-    uintptr_t tag = (uintptr_t)data;
-    if (tag >= 1u && tag <= 3u) {
-        LONG prov = (LONG)(tag - 1u);
-        InterlockedExchange(&g_provider, prov);
-        InterlockedExchange(&g_pending_provider, prov);
-        InterlockedIncrement64(&g_stat_clicks);
-        if (g_api.redraw) g_api.redraw(g_api.context);
-    }
-}
-
-static const RcFnVtbl g_down_vtbl = {
-    (const void*)noop_drop,
-    (const void*)0,
-    (const void*)1,
-    (const void*)on_pill_mouse_down,
-    (const void*)on_pill_mouse_down,
-    (const void*)on_pill_mouse_down,
-    NULL
-};
-
-static void attach_mouse_down(RawDiv* div, uintptr_t tag) {
-    if (!div || tag == 0 || !g_listener_grow || !g_is_hovered) return;
-    uint8_t* inter = NULL;
-    memcpy(&inter, (const uint8_t*)div + g_scan.div_interactivity, sizeof(inter));
-    if ((uintptr_t)inter < 0x10000ULL) return;
-    ListenerVec* vec = (ListenerVec*)(inter + g_scan.mouse_down_listeners);
-    if (vec->len == vec->cap) g_listener_grow(vec);
-    if (!vec->ptr || vec->len >= vec->cap) return;
-    vec->ptr[vec->len].data = (void*)tag;
-    vec->ptr[vec->len].vtbl = (const void*)&g_down_vtbl;
-    vec->len++;
-}
-
-static RawDiv* div_child_div_detour(RawDiv* out, RawDiv* parent, RawDiv* child) {
-    DivChildDivFn orig = g_orig_div_child_div;
-    uintptr_t ret_va = (uintptr_t)__builtin_return_address(0);
-    bool hit = false;
-    for (uint32_t i = 0; i < g_sb_ret_cnt; i++) {
-        if (ret_va == g_sb_ret_vas[i]) { hit = true; break; }
-    }
-    if (!hit ||
+static void* ley_el_child_detour(void* parent, void* child) {
+    LeyElChildFn orig = g_orig_ley_el_child;
+    if ((uintptr_t)__builtin_return_address(0) != g_ley_sb_add_ret_va ||
         InterlockedCompareExchange(&g_live, 0, 0) == 0 ||
         InterlockedCompareExchange(&g_cfg_show_bar, 0, 0) == 0 ||
-        !child) {
-        return orig(out, parent, child);
+        !parent || !child) {
+        return orig(parent, child);
     }
 
-    /* Let the native search input expand to fill all space left of the switcher bar */
-    uint8_t* ist = g_div_style_mut(child);
-    if (ist) {
-        st_put_float_opt(ist, g_scan.flex_grow, 1.0f);
-        st_put_float_opt(ist, g_scan.flex_shrink, 1.0f);
-        st_put_u64(ist, g_scan.min_size[0], gpui_px(0.0f));
+    /* Let the native search box shrink/expand cleanly beside the switcher bar */
+    uint8_t* sst = g_ley_el_style_mut(&child);
+    if (sst) {
+        st_put_float_opt(sst, g_scan.flex_grow, 1.0f);
+        st_put_float_opt(sst, g_scan.flex_shrink, 1.0f);
+        st_put_u64(sst, g_scan.min_size[0], gpui_px(0.0f));
     }
 
-    RawDiv d0, row;
-    memset(&d0, 0, sizeof(d0));
-    memset(&row, 0, sizeof(row));
-    g_div_new(&d0, g_caller_loc);
-    g_div_flex(&row, &d0);
-    uint8_t* rst = g_div_style_mut(&row);
-    if (rst) {
-        st_put_u64(rst, g_scan.size[0], W_FULL);
-        st_put_u64(rst, g_scan.min_size[0], gpui_px(0.0f));
-        st_put_float_opt(rst, g_scan.flex_grow, 1.0f);
-        st_put_u8(rst, g_scan.align_items, ALIGN_CENTER);
-        st_put_u64(rst, g_scan.gap[0], gpui_px(6.0f));
-    }
-    push_div_child(&row, child);
+    parent = orig(parent, child);
 
-    /* Segmented switcher bar: [ Tenor | Giphy | Klipy ] */
     static const float k_bar_bg[4]     = { 220.0f / 360.0f, 0.08f, 0.09f, 1.0f };
     static const float k_bar_border[4] = { 225.0f / 360.0f, 0.08f, 0.22f, 1.0f };
     static const float k_active_bg[4]  = { 235.0f / 360.0f, 0.856f, 0.647f, 1.0f };
     static const float k_active_fg[4]  = { 0.0f, 0.0f, 1.0f, 1.0f };
     static const float k_muted_fg[4]   = { 215.0f / 360.0f, 0.08f, 0.72f, 1.0f };
 
-    RawDiv b0, bar;
-    memset(&b0, 0, sizeof(b0));
-    memset(&bar, 0, sizeof(bar));
-    g_div_new(&b0, g_caller_loc);
-    g_div_flex(&bar, &b0);
-    uint8_t* bst = g_div_style_mut(&bar);
+    void* bar = g_ley_el_new();
+    if (!bar) return parent;
+    uint8_t* bst = g_ley_el_style_mut(&bar);
     if (bst) {
+        st_put_u8(bst, g_scan.display, LEY_DISPLAY_FLEX);
         st_put_u8(bst, g_scan.align_items, ALIGN_CENTER);
         st_put_float_opt(bst, g_scan.flex_shrink, 0.0f);
+        st_put_u64(bst, g_scan.margin[3], gpui_px(6.0f));
         st_put_u64(bst, g_scan.gap[0], gpui_px(2.0f));
         for (int i = 0; i < 4; i++) {
             st_put_u64(bst, g_scan.padding[i], gpui_px(2.0f));
@@ -303,13 +301,11 @@ static RawDiv* div_child_div_detour(RawDiv* out, RawDiv* parent, RawDiv* child) 
 
     LONG cur = InterlockedCompareExchange(&g_provider, 0, 0);
     for (int p = 0; p < 3; p++) {
-        RawDiv p0, pill;
-        memset(&p0, 0, sizeof(p0));
-        memset(&pill, 0, sizeof(pill));
-        g_div_new(&p0, g_caller_loc);
-        g_div_flex(&pill, &p0);
-        uint8_t* pst = g_div_style_mut(&pill);
+        void* pill = g_ley_el_new();
+        if (!pill) continue;
+        uint8_t* pst = g_ley_el_style_mut(&pill);
         if (pst) {
+            st_put_u8(pst, g_scan.display, LEY_DISPLAY_FLEX);
             st_put_u8(pst, g_scan.align_items, ALIGN_CENTER);
             st_put_u8(pst, g_scan.justify_content, JUSTIFY_CENTER);
             st_put_float_opt(pst, g_scan.flex_shrink, 0.0f);
@@ -324,19 +320,18 @@ static RawDiv* div_child_div_detour(RawDiv* out, RawDiv* parent, RawDiv* child) 
             }
             if (p == (int)cur) st_put_solid_bg(pst, k_active_bg);
         }
-        RawDiv txt = make_text_div(
+        void* txt = make_ley_text(
             k_labels[p], k_label_lens[p],
             12.0f, 14.0f,
             (p == (int)cur) ? 600.0f : 500.0f,
             (p == (int)cur) ? k_active_fg : k_muted_fg);
-        push_div_child(&pill, &txt);
-        attach_mouse_down(&pill, (uintptr_t)(p + 1));
-        push_div_child(&bar, &pill);
+        if (txt) pill = orig(pill, txt);
+        ley_attach_mouse_down(&pill, p);
+        bar = orig(bar, pill);
     }
 
-    push_div_child(&row, &bar);
     InterlockedIncrement64(&g_stat_renders);
-    return orig(out, parent, &row);
+    return orig(parent, bar);
 }
 
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
@@ -346,7 +341,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.5: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.6: PE parse failed");
         return -2;
     }
 
@@ -361,7 +356,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.5: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.6: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -379,37 +374,30 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.5: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.6: locator scan failed");
         return -3;
     }
 
     const uint8_t* base = (const uint8_t*)mod.base;
-    g_caller_loc    = (const void*)(base + (uintptr_t)g_scan.caller_loc);
-    g_div_new       = (DivNewFn)(base + (uintptr_t)g_scan.div_new);
-    g_div_flex      = (DivMutFn)(base + (uintptr_t)g_scan.div_flex);
-    g_div_style_mut = (DivStyleMutFn)(base + (uintptr_t)g_scan.div_style_mut);
-    g_div_into_any  = (DivIntoAnyFn)(base + (uintptr_t)g_scan.div_into_any);
-    g_div_push_any  = (DivPushAnyFn)(base + (uintptr_t)g_scan.div_push_any);
-    g_str_into_any  = (StrIntoAnyFn)(base + (uintptr_t)g_scan.str_into_any);
-    g_is_hovered    = (IsHoveredFn)(base + (uintptr_t)g_scan.hitbox_is_hovered);
-    g_listener_grow = (VecGrowFn)(base + (uintptr_t)g_scan.listener_grow);
+    g_ley_sb_add_ret_va      = (uintptr_t)base + (uintptr_t)g_scan.ley_sb_add_ret;
+    g_ley_el_new             = (LeyElNewFn)(base + (uintptr_t)g_scan.ley_el_new);
+    g_ley_el_style_mut       = (LeyElStyleMutFn)(base + (uintptr_t)g_scan.ley_el_style_mut);
+    g_ley_el_make_mut        = (LeyElMakeMutFn)(base + (uintptr_t)g_scan.ley_el_make_mut);
+    g_ley_el_push_child      = (LeyElPushChildFn)(base + (uintptr_t)g_scan.ley_el_push_child);
+    g_ley_el_interaction_mut = (LeyElInteractionMutFn)(base + (uintptr_t)g_scan.ley_el_interaction_mut);
+    g_ley_md_grow            = (LeyMdGrowFn)(base + (uintptr_t)g_scan.ley_md_grow);
 
-    g_sb_ret_cnt = g_scan.sb_ret_cnt;
-    for (uint32_t i = 0; i < g_sb_ret_cnt && i < GS_MAX_RETS; i++) {
-        g_sb_ret_vas[i] = (uintptr_t)base + (uintptr_t)g_scan.sb_rets[i];
-    }
-
-    void* target = (void*)(base + (uintptr_t)g_scan.div_child_div);
-    if (g_api.hook(g_api.context, target, (void*)div_child_div_detour, (void**)&g_orig_div_child_div) != 0 ||
-        !g_orig_div_child_div) {
-        sb_log(0, "gif-switcher v1.0.5: failed to hook div_child_div");
+    void* target = (void*)(base + (uintptr_t)g_scan.ley_el_child);
+    if (g_api.hook(g_api.context, target, (void*)ley_el_child_detour, (void**)&g_orig_ley_el_child) != 0 ||
+        !g_orig_ley_el_child) {
+        sb_log(0, "gif-switcher v1.0.6: failed to hook ley_el_child");
         return -4;
     }
 
     InterlockedExchange(&g_live, 1);
     char msg[160];
-    snprintf(msg, sizeof(msg), "gif-switcher v1.0.5: ready (c=%s dcd=0x%08X rets=%u)",
-             tag, g_scan.div_child_div, g_sb_ret_cnt);
+    snprintf(msg, sizeof(msg), "gif-switcher v1.0.6: ready (c=%s ley=0x%08X ret=0x%08X)",
+             tag, g_scan.ley_el_child, g_scan.ley_sb_add_ret);
     sb_log(2, msg);
     return 0;
 }
@@ -449,12 +437,11 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
     char out[224];
     snprintf(out, sizeof(out),
-             "v1.0.5 c=%s hook=%d show=%ld prov=%s rets=%u renders=%lld clicks=%lld",
+             "v1.0.6 c=%s hook=%d show=%ld prov=%s renders=%lld clicks=%lld",
              g_cache_tag,
-             g_orig_div_child_div != NULL,
+             g_orig_ley_el_child != NULL,
              (long)show,
              pname,
-             g_sb_ret_cnt,
              (long long)InterlockedCompareExchange64(&g_stat_renders, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_clicks, 0, 0));
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
