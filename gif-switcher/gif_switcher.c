@@ -136,8 +136,8 @@ typedef void     (*GifTabSearchFn)(void* self, RustString* q, uint8_t mode, uint
 typedef RustString* (*StringCloneFn)(RustString* sret, const RustString* src);
 typedef void     (*AppUpdateEntityFn)(void* app, const uint64_t* eid, const char* name, size_t nlen,
                                       void* cb_data, const FnMutVtbl* vtbl);
-typedef void*    (*GetTokioH1Fn)(void* client_slot);
-typedef void*    (*SpawnFpTokioFn)(void* out_task_128, void* h0, void* h1, void* app,
+typedef uint64_t (*GetTokioH1Fn)(void* client_slot);
+typedef void*    (*SpawnFpTokioFn)(void* out_task_128, uint64_t h0, uint64_t h1, void* app,
                                    void* tokio_fut, const void* loc);
 typedef void*    (*AsyncAppNewFn)(void* out_aa, void* app, const void* loc);
 typedef void*    (*RustAllocFn)(size_t size, size_t align);
@@ -192,6 +192,7 @@ static volatile LONG64 g_stat_renders     = 0;
 static volatile LONG64 g_stat_pill_frames = 0;
 static volatile LONG64 g_stat_clicks      = 0;
 static volatile LONG64 g_stat_refreshes   = 0;
+static volatile LONG64 g_stat_spawns      = 0;
 static volatile LONG64 g_stat_cache_bypass = 0;
 
 static const char* const k_labels[3]   = { "Tenor", "Giphy", "Klipy" };
@@ -303,13 +304,12 @@ static void spawn_load_front_page(void* self, GpuiContext* cx) {
     uint8_t* app = (uint8_t*)cx->app;
     uint8_t* sp = (uint8_t*)self;
     void* client_arc = NULL;
-    void* h0 = NULL;
+    uint64_t h0 = 0;
     memcpy(&client_arc, sp + 0x20u, sizeof(client_arc));
     memcpy(&h0, sp + 0x30u, sizeof(h0));
-    if ((uintptr_t)client_arc < 0x10000ULL || (uintptr_t)h0 < 0x10000ULL) return;
+    if ((uintptr_t)client_arc < 0x10000ULL) return;
 
-    void* h1 = g_get_tokio_h1(sp + 0x20u);
-    if (!h1) return;
+    uint64_t h1 = g_get_tokio_h1(sp + 0x20u);
 
     uint32_t tk_sz = g_scan.tokio_fut_size;
     uint32_t gp_sz = g_scan.gpui_fut_size;
@@ -359,6 +359,7 @@ static void spawn_load_front_page(void* self, GpuiContext* cx) {
         g_drop_task(task_slot);
     }
     memcpy(task_slot, out_gpui_task, 16u);
+    InterlockedIncrement64(&g_stat_spawns);
 }
 
 static void refresh_gif_tab_cb(void* cb_data, void* self, void* any_vtbl, void* app) {
@@ -605,7 +606,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.9: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.10: PE parse failed");
         return -2;
     }
 
@@ -620,7 +621,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.9: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.10: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -638,7 +639,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.9: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.10: locator scan failed");
         return -3;
     }
 
@@ -673,13 +674,13 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
 
     if (g_api.hook(g_api.context, t_child, (void*)ley_el_child_detour, (void**)&g_orig_ley_el_child) != 0 ||
         !g_orig_ley_el_child) {
-        sb_log(0, "gif-switcher v1.0.9: failed to hook ley_el_child");
+        sb_log(0, "gif-switcher v1.0.10: failed to hook ley_el_child");
         return -4;
     }
     if (g_api.hook(g_api.context, t_attach, (void*)ley_attach_detour, (void**)&g_orig_ley_attach) != 0 ||
         !g_orig_ley_attach) {
         if (g_api.unhook) g_api.unhook(g_api.context, t_child);
-        sb_log(0, "gif-switcher v1.0.9: failed to hook ley_attach_handlers");
+        sb_log(0, "gif-switcher v1.0.10: failed to hook ley_attach_handlers");
         return -5;
     }
     if (g_api.hook(g_api.context, t_gtn, (void*)gif_tab_new_detour, (void**)&g_orig_gif_tab_new) != 0 ||
@@ -688,7 +689,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
             g_api.unhook(g_api.context, t_attach);
             g_api.unhook(g_api.context, t_child);
         }
-        sb_log(0, "gif-switcher v1.0.9: failed to hook gif_tab_new");
+        sb_log(0, "gif-switcher v1.0.10: failed to hook gif_tab_new");
         return -6;
     }
     if (g_api.hook(g_api.context, t_gtu, (void*)gif_tab_update_detour, (void**)&g_orig_gif_tab_update) != 0 ||
@@ -698,14 +699,14 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
             g_api.unhook(g_api.context, t_attach);
             g_api.unhook(g_api.context, t_child);
         }
-        sb_log(0, "gif-switcher v1.0.9: failed to hook gif_tab_update");
+        sb_log(0, "gif-switcher v1.0.10: failed to hook gif_tab_update");
         return -7;
     }
 
     InterlockedExchange(&g_live, 1);
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "gif-switcher v1.0.9: ready (c=%s ley=0x%08X att=0x%08X gtn=0x%08X gtu=0x%08X)",
+             "gif-switcher v1.0.10: ready (c=%s ley=0x%08X att=0x%08X gtn=0x%08X gtu=0x%08X)",
              tag, g_scan.ley_el_child, g_scan.ley_attach_handlers,
              g_scan.gif_tab_new, g_scan.gif_tab_update);
     sb_log(2, msg);
@@ -758,7 +759,7 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
     char out[320];
     snprintf(out, sizeof(out),
-             "v1.0.9 c=%s hook=%d/%d/%d/%d show=%ld prov=%s gt=%ld renders=%lld pframes=%lld clicks=%lld ref=%lld byp=%lld",
+             "v1.0.10 c=%s hook=%d/%d/%d/%d show=%ld prov=%s gt=%ld renders=%lld pframes=%lld clicks=%lld ref=%lld sp=%lld byp=%lld",
              g_cache_tag,
              g_orig_ley_el_child != NULL,
              g_orig_ley_attach != NULL,
@@ -771,6 +772,7 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
              (long long)InterlockedCompareExchange64(&g_stat_pill_frames, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_clicks, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_refreshes, 0, 0),
+             (long long)InterlockedCompareExchange64(&g_stat_spawns, 0, 0),
              (long long)InterlockedCompareExchange64(&g_stat_cache_bypass, 0, 0));
     if (reply) reply(slot, (const uint8_t*)out, strlen(out));
 }

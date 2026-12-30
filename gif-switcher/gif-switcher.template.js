@@ -1,5 +1,5 @@
 // @description Switch GIF picker between Tenor (v2), Giphy, and Klipy (Discord) with inline picker bar
-// @version 1.0.9
+// @version 1.0.10
 // @author Shamil
 // @platform windows-x86_64
 // @permissions discord-write http native
@@ -493,7 +493,7 @@ phoenix.onUnload(() => {
         }
       } catch (_) {}
     }, 50);
-    phoenix.log.info(`[gif-switcher] v1.0.9 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
+    phoenix.log.info(`[gif-switcher] v1.0.10 ready (provider=${PROVIDER_LABELS[activeProvider]})`);
   } catch (e) {
     phoenix.log.error("[gif-switcher] native init failed:", e);
   }
