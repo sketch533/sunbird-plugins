@@ -130,7 +130,6 @@ typedef uint8_t* (*DivStyleMutFn)(RawDiv* div);
 typedef bool     (*IsHoveredFn)(const void* hitbox, const void* window);
 typedef void     (*VecGrowFn)(ListenerVec* vec);
 
-typedef void*    (*ReadCachedFpFn)(void* sret, void* client, uint8_t media_format);
 typedef void*    (*GifTabNewFn)(void* sret, void* a2, void* a3, void* cx);
 typedef void     (*GifTabUpdateFn)(void* self, void* msg, void* cx);
 typedef void     (*GifTabSearchFn)(void* self, RustString* q, uint8_t mode, uint8_t flag, GpuiContext* cx);
@@ -153,7 +152,6 @@ static volatile LONG g_live = 0;
 
 static volatile LeyElChildFn   g_orig_ley_el_child    = NULL;
 static volatile LeyAttachFn    g_orig_ley_attach      = NULL;
-static volatile ReadCachedFpFn g_orig_read_cached_fp  = NULL;
 static volatile GifTabNewFn    g_orig_gif_tab_new     = NULL;
 static volatile GifTabUpdateFn g_orig_gif_tab_update  = NULL;
 
@@ -262,24 +260,28 @@ static void capture_gif_tab_cx(const void* cx) {
     InterlockedExchange(&g_gt_lock, 0);
 }
 
-static void* read_cached_fp_detour(void* sret, void* client, uint8_t media_format) {
-    ReadCachedFpFn orig = g_orig_read_cached_fp;
-    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && sret) {
-        memset(sret, 0, 24u);
-        int64_t none = -1;
-        memcpy(sret, &none, 8u);
-        InterlockedIncrement64(&g_stat_cache_bypass);
-        return sret;
-    }
-    return orig(sret, client, media_format);
-}
+static void spawn_load_front_page(void* self, GpuiContext* cx);
 
 static void* gif_tab_new_detour(void* sret, void* a2, void* a3, void* cx) {
     GifTabNewFn orig = g_orig_gif_tab_new;
     if (InterlockedCompareExchange(&g_live, 0, 0) != 0) {
         capture_gif_tab_cx(cx);
     }
-    return orig(sret, a2, a3, cx);
+    void* ret = orig(sret, a2, a3, cx);
+    if (InterlockedCompareExchange(&g_live, 0, 0) != 0 && ret && (uintptr_t)cx >= 0x10000ULL) {
+        uint8_t* task_slot = (uint8_t*)ret + g_scan.self_fp_task_off;
+        if (task_slot[0] == 0xFFu) {
+            GpuiContext local_cx;
+            memset(&local_cx, 0, sizeof(local_cx));
+            memcpy(&local_cx.app, (const uint8_t*)cx + 0u, 8u);
+            memcpy(&local_cx.entity_id, (const uint8_t*)cx + 8u, 8u);
+            memcpy(&local_cx.refcounts, (const uint8_t*)cx + 16u, 8u);
+            memcpy(local_cx.type_id, (const uint8_t*)cx + 24u, 16u);
+            spawn_load_front_page(ret, &local_cx);
+            InterlockedIncrement64(&g_stat_cache_bypass);
+        }
+    }
+    return ret;
 }
 
 static void gif_tab_update_detour(void* self, void* msg, void* cx) {
@@ -603,7 +605,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "gif-switcher v1.0.8: PE parse failed");
+        sb_log(0, "gif-switcher v1.0.9: PE parse failed");
         return -2;
     }
 
@@ -618,7 +620,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "gif-switcher v1.0.8: locators.json load failed");
+            sb_log(0, "gif-switcher v1.0.9: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -636,7 +638,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     snprintf(g_cache_tag, sizeof(g_cache_tag), "%s", tag);
     if (!ok) {
-        sb_log(0, "gif-switcher v1.0.8: locator scan failed");
+        sb_log(0, "gif-switcher v1.0.9: locator scan failed");
         return -3;
     }
 
@@ -666,55 +668,46 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
 
     void* t_child  = (void*)(base + (uintptr_t)g_scan.ley_el_child);
     void* t_attach = (void*)(base + (uintptr_t)g_scan.ley_attach_handlers);
-    void* t_rcf    = (void*)(base + (uintptr_t)g_scan.read_cached_fp);
     void* t_gtn    = (void*)(base + (uintptr_t)g_scan.gif_tab_new);
     void* t_gtu    = (void*)(base + (uintptr_t)g_scan.gif_tab_update);
 
     if (g_api.hook(g_api.context, t_child, (void*)ley_el_child_detour, (void**)&g_orig_ley_el_child) != 0 ||
         !g_orig_ley_el_child) {
-        sb_log(0, "gif-switcher v1.0.8: failed to hook ley_el_child");
+        sb_log(0, "gif-switcher v1.0.9: failed to hook ley_el_child");
         return -4;
     }
     if (g_api.hook(g_api.context, t_attach, (void*)ley_attach_detour, (void**)&g_orig_ley_attach) != 0 ||
         !g_orig_ley_attach) {
         if (g_api.unhook) g_api.unhook(g_api.context, t_child);
-        sb_log(0, "gif-switcher v1.0.8: failed to hook ley_attach_handlers");
+        sb_log(0, "gif-switcher v1.0.9: failed to hook ley_attach_handlers");
         return -5;
-    }
-    if (g_api.hook(g_api.context, t_rcf, (void*)read_cached_fp_detour, (void**)&g_orig_read_cached_fp) != 0 ||
-        !g_orig_read_cached_fp) {
-        if (g_api.unhook) { g_api.unhook(g_api.context, t_attach); g_api.unhook(g_api.context, t_child); }
-        sb_log(0, "gif-switcher v1.0.8: failed to hook read_cached_fp");
-        return -6;
     }
     if (g_api.hook(g_api.context, t_gtn, (void*)gif_tab_new_detour, (void**)&g_orig_gif_tab_new) != 0 ||
         !g_orig_gif_tab_new) {
         if (g_api.unhook) {
-            g_api.unhook(g_api.context, t_rcf);
             g_api.unhook(g_api.context, t_attach);
             g_api.unhook(g_api.context, t_child);
         }
-        sb_log(0, "gif-switcher v1.0.8: failed to hook gif_tab_new");
-        return -7;
+        sb_log(0, "gif-switcher v1.0.9: failed to hook gif_tab_new");
+        return -6;
     }
     if (g_api.hook(g_api.context, t_gtu, (void*)gif_tab_update_detour, (void**)&g_orig_gif_tab_update) != 0 ||
         !g_orig_gif_tab_update) {
         if (g_api.unhook) {
             g_api.unhook(g_api.context, t_gtn);
-            g_api.unhook(g_api.context, t_rcf);
             g_api.unhook(g_api.context, t_attach);
             g_api.unhook(g_api.context, t_child);
         }
-        sb_log(0, "gif-switcher v1.0.8: failed to hook gif_tab_update");
-        return -8;
+        sb_log(0, "gif-switcher v1.0.9: failed to hook gif_tab_update");
+        return -7;
     }
 
     InterlockedExchange(&g_live, 1);
     char msg[240];
     snprintf(msg, sizeof(msg),
-             "gif-switcher v1.0.8: ready (c=%s ley=0x%08X att=0x%08X rcf=0x%08X gtn=0x%08X gtu=0x%08X)",
+             "gif-switcher v1.0.9: ready (c=%s ley=0x%08X att=0x%08X gtn=0x%08X gtu=0x%08X)",
              tag, g_scan.ley_el_child, g_scan.ley_attach_handlers,
-             g_scan.read_cached_fp, g_scan.gif_tab_new, g_scan.gif_tab_update);
+             g_scan.gif_tab_new, g_scan.gif_tab_update);
     sb_log(2, msg);
     return 0;
 }
@@ -765,11 +758,10 @@ __declspec(dllexport) void gs_status(const uint8_t* arg, size_t len, SunbirdRepl
     const char* pname = (prov >= 0 && prov <= 2) ? k_labels[prov] : "?";
     char out[320];
     snprintf(out, sizeof(out),
-             "v1.0.8 c=%s hook=%d/%d/%d/%d/%d show=%ld prov=%s gt=%ld renders=%lld pframes=%lld clicks=%lld ref=%lld byp=%lld",
+             "v1.0.9 c=%s hook=%d/%d/%d/%d show=%ld prov=%s gt=%ld renders=%lld pframes=%lld clicks=%lld ref=%lld byp=%lld",
              g_cache_tag,
              g_orig_ley_el_child != NULL,
              g_orig_ley_attach != NULL,
-             g_orig_read_cached_fp != NULL,
              g_orig_gif_tab_new != NULL,
              g_orig_gif_tab_update != NULL,
              (long)show,
