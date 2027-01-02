@@ -52,6 +52,7 @@ typedef struct {
 } LeyRowStyleCfg;
 typedef void* (*LeyRowStyleFn)(const LeyRowStyleCfg* cfg, void* el);
 typedef void* (*LeyUnreadPillFn)(uint32_t color_rgba, float height);
+typedef void* (*LeyChIconFn)(void* a0, void* a1, uintptr_t a2, uintptr_t a3, uintptr_t s4, uintptr_t s5);
 typedef void* (*LeyElNewFn)(void);
 typedef uint8_t* (*LeyElStyleMutFn)(void** el_slot);
 typedef void* (*LeyElMakeMutFn)(void** el_slot);
@@ -185,6 +186,7 @@ typedef struct {
     uintptr_t ley_ch_func;
     uintptr_t ley_row_style;
     uintptr_t ley_unread_pill;
+    uintptr_t ley_ch_icon;
     uintptr_t ley_vu_row;
     uintptr_t ley_vu_collapsed;
     uintptr_t ley_vu_hangout;
@@ -245,6 +247,7 @@ static UnreadPillFn g_orig_unread_pill = NULL;
 static LeyChRowFn g_orig_ley_ch = NULL;
 static LeyRowStyleFn g_orig_ley_row_style = NULL;
 static LeyUnreadPillFn g_orig_ley_unread_pill = NULL;
+static LeyChIconFn g_orig_ley_ch_icon = NULL;
 static LeyVuRowFn g_orig_ley_vu_row = NULL;
 static LeyVuCollapsedFn g_orig_ley_vu_collapsed = NULL;
 static LeyVuHangoutFn g_orig_ley_vu_hangout = NULL;
@@ -384,7 +387,7 @@ static bool load_locators_and_scan(void) {
     memset(&scan, 0, sizeof(scan));
     char cache_buf[2048];
     size_t cache_len = 0;
-    if (sb_cache_get(&g_api, "mi_scan_v2", cache_buf, sizeof(cache_buf), &cache_len) &&
+    if (sb_cache_get(&g_api, "mi_scan_v3", cache_buf, sizeof(cache_buf), &cache_len) &&
         mi_scan_from_json(cache_buf, cache_len, &mod, &scan)) {
         g_scan_cached = 1;
         g_scan_ms = 0;
@@ -395,12 +398,12 @@ static bool load_locators_and_scan(void) {
         g_scan_cached = 0;
         if (!scanned) {
             sb_loc_free(&loc);
-            sb_log(0, "modern-indicators v3.0.2: dynamic anchor scan failed");
+            sb_log(0, "modern-indicators v3.0.3: dynamic anchor scan failed");
             return false;
         }
         int jlen = mi_scan_to_json(&scan, cache_buf, sizeof(cache_buf));
         if (jlen > 0) {
-            sb_cache_put(&g_api, "mi_scan_v2", cache_buf);
+            sb_cache_put(&g_api, "mi_scan_v3", cache_buf);
         }
     }
 
@@ -419,6 +422,7 @@ static bool load_locators_and_scan(void) {
     g_gpui.ley_ch_func     = rva_to_va(&mod, scan.ley_ch_func);
     g_gpui.ley_row_style   = rva_to_va(&mod, scan.ley_row_style);
     g_gpui.ley_unread_pill = rva_to_va(&mod, scan.ley_unread_pill);
+    g_gpui.ley_ch_icon     = rva_to_va(&mod, scan.ley_ch_icon);
     g_gpui.ley_vu_row      = rva_to_va(&mod, scan.ley_vu_row);
     g_gpui.ley_vu_collapsed= rva_to_va(&mod, scan.ley_vu_collapsed);
     g_gpui.ley_vu_hangout  = rva_to_va(&mod, scan.ley_vu_hangout);
@@ -1066,6 +1070,23 @@ static void* leyline_unread_pill_detour(uint32_t color_rgba, float height) {
     return g_orig_ley_unread_pill(color_rgba, height);
 }
 
+static void* ley_ch_icon_detour(void* a0, void* a1, uintptr_t a2, uintptr_t a3, uintptr_t s4, uintptr_t s5) {
+    void* icon_el = g_orig_ley_ch_icon(a0, a1, a2, a3, s4, s5);
+    if (g_tls_in_ley_ch_row != 0 && g_tls_tint_active != 0 && icon_el != NULL &&
+        g_gpui.ley_el_style_mut != NULL && g_gpui.text_color + 20 <= g_gpui.style_bytes) {
+        const float* use_hsla = g_tls_first_svg_connected ? g_tls_connected_hsla : g_tls_tint_hsla;
+        uint8_t* st = g_gpui.ley_el_style_mut(&icon_el);
+        if (st) {
+            uint32_t tag = 1;
+            memcpy(st + g_gpui.text_color, &tag, 4);
+            memcpy(st + g_gpui.text_color + 4, use_hsla, 16);
+            InterlockedIncrement64(&g_stat_svg_tinted);
+        }
+        g_tls_svg_idx++;
+    }
+    return icon_el;
+}
+
 static void* leyline_ch_row_detour(void* a0, void* a1, void* a2, void* a3,
                                    uintptr_t s0, uintptr_t s1, uintptr_t s2) {
     InterlockedIncrement64(&g_stat_ley_calls);
@@ -1466,6 +1487,13 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
             hooked++;
         }
     }
+    if (g_gpui.ley_ch_icon) {
+        void* orig = NULL;
+        if (g_api.hook(g_api.context, (void*)g_gpui.ley_ch_icon, (void*)ley_ch_icon_detour, &orig) == 0 && orig) {
+            g_orig_ley_ch_icon = (LeyChIconFn)orig;
+            hooked++;
+        }
+    }
     if (g_gpui.ley_vu_row) {
         void* orig = NULL;
         if (g_api.hook(g_api.context, (void*)g_gpui.ley_vu_row, (void*)ley_vu_row_detour, &orig) == 0 && orig) {
@@ -1508,12 +1536,13 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     }
     char msg[512];
     snprintf(msg, sizeof(msg),
-             "modern-indicators v3.0.2: ready (c=%s h=%d/16 ch=%d dm=%d vu=%d li=%d eb=%d drl=%d lih=%d up=%d lh=%d%d%d lvu=%d%d%d%d svg=%d eid=0x%zx sp=0x%zx)",
+             "modern-indicators v3.0.3: ready (c=%s h=%d/17 ch=%d dm=%d vu=%d li=%d eb=%d drl=%d lih=%d up=%d lh=%d%d%d lci=%d lvu=%d%d%d%d svg=%d eid=0x%zx sp=0x%zx)",
              cache_tag, hooked,
              g_orig_ch != NULL, g_orig_dm != NULL, g_orig_vu != NULL,
              g_orig_li_render != NULL, g_orig_el_bg != NULL, g_orig_div_req_layout != NULL,
              g_orig_li_is_hovered != NULL, g_orig_unread_pill != NULL,
              g_orig_ley_ch != NULL, g_orig_ley_row_style != NULL, g_orig_ley_unread_pill != NULL,
+             g_orig_ley_ch_icon != NULL,
              g_orig_ley_vu_row != NULL, g_orig_ley_vu_collapsed != NULL, g_orig_ley_vu_hangout != NULL,
              g_orig_ley_vu_audience != NULL,
              g_orig_svg_into_any != NULL,
@@ -1633,7 +1662,7 @@ __declspec(dllexport) void mi_status(const uint8_t* arg, size_t len, SunbirdRepl
     }
     char out[512];
     snprintf(out, sizeof(out),
-        "v3.0.2 c=%s h=%d/16 m:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld) l:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld,p=%lld) | vu=%lld dm=%lld svg=%lld drl=%lld pill=%lld | lh=%d%d%d lvu=%d%d%d%d jc=%zu v=%llu",
+        "v3.0.3 c=%s h=%d/17 m:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld) l:%lld/%lld(u=%lld,t=0x%x,up=%lld/%lld,p=%lld) | vu=%lld dm=%lld svg=%lld drl=%lld pill=%lld | lh=%d%d%d lci=%d lvu=%d%d%d%d jc=%zu v=%llu",
         cache_tag, g_hooked_count,
         (long long)InterlockedCompareExchange64(&g_stat_ch_calls, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_ch_styled, 0, 0),
@@ -1654,6 +1683,7 @@ __declspec(dllexport) void mi_status(const uint8_t* arg, size_t len, SunbirdRepl
         (long long)InterlockedCompareExchange64(&g_stat_drl_hits, 0, 0),
         (long long)InterlockedCompareExchange64(&g_stat_pill_stripped, 0, 0),
         g_orig_ley_ch != NULL, g_orig_ley_row_style != NULL, g_orig_ley_unread_pill != NULL,
+        g_orig_ley_ch_icon != NULL,
         g_orig_ley_vu_row != NULL, g_orig_ley_vu_collapsed != NULL, g_orig_ley_vu_hangout != NULL,
         g_orig_ley_vu_audience != NULL,
         jc,

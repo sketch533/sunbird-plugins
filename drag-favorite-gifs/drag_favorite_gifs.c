@@ -46,42 +46,61 @@ static const char k_ps_src[] =
     "    float hasPreview;\n"
     "    float borderPx;\n"
     "};\n"
-    "bool in_rect(float2 p, float4 r) {\n"
-    "    return r.z > 0.0 && r.w > 0.0 && p.x >= r.x && p.x <= r.x + r.z && p.y >= r.y && p.y <= r.y + r.w;\n"
-    "}\n"
-    "bool on_border(float2 p, float4 r, float bw) {\n"
-    "    return in_rect(p, r) && (p.x < r.x + bw || p.x > r.x + r.z - bw || p.y < r.y + bw || p.y > r.y + r.w - bw);\n"
+    "float sd_round_rect(float2 p, float4 r, float rad) {\n"
+    "    float2 halfSz = r.zw * 0.5;\n"
+    "    float2 center = r.xy + halfSz;\n"
+    "    float cr = min(rad, min(halfSz.x, halfSz.y));\n"
+    "    float2 q = abs(p - center) - (halfSz - cr);\n"
+    "    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cr;\n"
     "}\n"
     "struct PSIn { float4 pos : SV_Position; };\n"
+    "float4 over(float4 dst, float4 src) {\n"
+    "    float a = src.a + dst.a * (1.0 - src.a);\n"
+    "    if (a <= 0.0001) return float4(0.0, 0.0, 0.0, 0.0);\n"
+    "    return float4((src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / a, a);\n"
+    "}\n"
     "float4 main(PSIn input) : SV_Target {\n"
     "    float2 p = input.pos.xy;\n"
     "    float3 accent = float3(0.482, 0.510, 0.812);\n"
+    "    float bw = max(2.0, borderPx);\n"
+    "    float rad = max(4.0, borderPx * 3.0);\n"
     "    float4 outCol = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "    if (in_rect(p, srcRect)) {\n"
-    "        outCol = float4(0.03, 0.03, 0.05, 0.55);\n"
+    "    if (srcRect.z > 0.0 && srcRect.w > 0.0) {\n"
+    "        float d = sd_round_rect(p, srcRect, rad);\n"
+    "        float a = saturate(0.5 - d) * 0.52;\n"
+    "        if (a > 0.001) outCol = over(outCol, float4(0.03, 0.03, 0.05, a));\n"
     "    }\n"
-    "    if (in_rect(p, dstRect)) {\n"
-    "        if (on_border(p, dstRect, max(2.0, borderPx))) {\n"
-    "            outCol = float4(accent, 0.85);\n"
-    "        } else {\n"
-    "            outCol = float4(accent, 0.16);\n"
-    "        }\n"
+    "    if (dstRect.z > 0.0 && dstRect.w > 0.0) {\n"
+    "        float d = sd_round_rect(p, dstRect, rad);\n"
+    "        float fillA = saturate(0.5 - d) * 0.14;\n"
+    "        float ringA = saturate(0.5 - abs(d + bw * 0.5) + bw * 0.5) * 0.88;\n"
+    "        if (fillA > 0.001) outCol = over(outCol, float4(accent, fillA));\n"
+    "        if (ringA > 0.001) outCol = over(outCol, float4(accent, ringA));\n"
     "    }\n"
-    "    if (in_rect(p, barRect)) {\n"
-    "        outCol = float4(accent, 0.95);\n"
+    "    if (barRect.z > 0.0 && barRect.w > 0.0) {\n"
+    "        float d = sd_round_rect(p, barRect, barRect.z * 0.5);\n"
+    "        float a = saturate(0.5 - d) * 0.96;\n"
+    "        if (a > 0.001) outCol = over(outCol, float4(accent, a));\n"
     "    }\n"
-    "    if (hasPreview > 0.5 && in_rect(p, prevRect) && capSrcRect.z > 1.0 && capSrcRect.w > 1.0) {\n"
-    "        if (on_border(p, prevRect, max(2.0, borderPx))) {\n"
-    "            outCol = float4(accent, 0.95);\n"
-    "        } else {\n"
-    "            float2 t = (p - prevRect.xy) / prevRect.zw;\n"
+    "    if (hasPreview > 0.5 && prevRect.z > 0.0 && prevRect.w > 0.0 && capSrcRect.z > 1.0 && capSrcRect.w > 1.0) {\n"
+    "        float4 shRect = float4(prevRect.x, prevRect.y + max(4.0, borderPx * 3.0), prevRect.z, prevRect.w);\n"
+    "        float sdSh = sd_round_rect(p, shRect, rad);\n"
+    "        float spread = max(8.0, borderPx * 5.0);\n"
+    "        float shA = (1.0 - smoothstep(-2.0, spread, sdSh)) * 0.35;\n"
+    "        if (shA > 0.001) outCol = over(outCol, float4(0.0, 0.0, 0.0, shA));\n"
+    "        float d = sd_round_rect(p, prevRect, rad);\n"
+    "        float insideA = saturate(0.5 - d);\n"
+    "        if (insideA > 0.001) {\n"
+    "            float2 t = clamp((p - prevRect.xy) / prevRect.zw, 0.0, 1.0);\n"
     "            float2 capPx = capSrcRect.xy + t * capSrcRect.zw;\n"
     "            float2 uv = capPx / screenSize;\n"
     "            if (all(uv >= 0.0) && all(uv <= 1.0)) {\n"
     "                float3 texCol = g_tex.Sample(g_samp, uv).rgb;\n"
-    "                outCol = float4(texCol, 0.86);\n"
+    "                outCol = over(outCol, float4(texCol, insideA * 0.90));\n"
     "            }\n"
     "        }\n"
+    "        float ringA = saturate(0.5 - abs(d + bw * 0.5) + bw * 0.5) * 0.95;\n"
+    "        if (ringA > 0.001) outCol = over(outCol, float4(accent, ringA));\n"
     "    }\n"
     "    if (outCol.a <= 0.001) discard;\n"
     "    return outCol;\n"
@@ -188,7 +207,10 @@ static LONG g_cur_y = 0;
 static WPARAM g_down_wp = 0;
 static LPARAM g_down_lp = 0;
 static bool g_replaying_click = false;
-static ULONGLONG g_last_redraw_ms = 0;
+static double g_last_redraw_qpc = 0.0;
+static LARGE_INTEGER g_qpc_freq = {0};
+static float g_grab_rx = 0.5f;
+static float g_grab_ry = 0.5f;
 static TileRect g_src_tile;
 static TileRect g_dst_tile;
 static float g_cap_src_phys[4] = {0};
@@ -281,6 +303,28 @@ static int is_primary_mouse_down(void) {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+static double qpc_now_ms(void) {
+    if (g_qpc_freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&g_qpc_freq);
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (g_qpc_freq.QuadPart > 0) ? ((double)now.QuadPart * 1000.0 / (double)g_qpc_freq.QuadPart) : (double)GetTickCount64();
+}
+
+static float clampf_val(float v, float lo, float hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int adjust_adjacent_after_locked(const TileRect* src, const TileRect* dst, int aft) {
+    if (!src || !dst) return aft;
+    if (src->index + 1u == dst->index && aft == 0) return 1;
+    if (dst->index + 1u == src->index && aft == 1) return 0;
+    return aft;
+}
+
 static bool hit_test_tile_locked(float lx, float ly, bool allow_nearest, TileRect* out_tile, int* out_after) {
     ULONGLONG now = GetTickCount64();
     if (g_tiles_count == 0 || (now - g_last_tile_tick) > 30000ULL) {
@@ -297,7 +341,7 @@ static bool hit_test_tile_locked(float lx, float ly, bool allow_nearest, TileRec
     }
     if (!allow_nearest) return false;
 
-    float best_d2 = 32.0f * 32.0f;
+    float best_d2 = 96.0f * 96.0f;
     int best_idx = -1;
     for (uint32_t i = 0; i < g_tiles_count; i++) {
         const TileRect* t = &g_tiles[i];
@@ -375,6 +419,8 @@ static LRESULT CALLBACK dfg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             g_down_wp = wp;
                             g_down_lp = lp;
                             g_src_tile = hit;
+                            g_grab_rx = (hit.w > 1.0f) ? clampf_val((lx - hit.x) / hit.w, 0.15f, 0.85f) : 0.5f;
+                            g_grab_ry = (hit.h > 1.0f) ? clampf_val((ly - hit.y) / hit.h, 0.15f, 0.85f) : 0.5f;
                             g_dst_valid = false;
                             swallow = true;
                             InterlockedIncrement64(&g_stat_armed);
@@ -415,7 +461,7 @@ static LRESULT CALLBACK dfg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             int aft = 0;
                             if (hit_test_tile_locked(lx, ly, true, &dst, &aft)) {
                                 g_dst_tile = dst;
-                                g_dst_after = aft;
+                                g_dst_after = adjust_adjacent_after_locked(&g_src_tile, &dst, aft);
                                 g_dst_valid = true;
                             }
                             start_drag = true;
@@ -432,15 +478,17 @@ static LRESULT CALLBACK dfg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         int aft = 0;
                         if (hit_test_tile_locked(lx, ly, true, &dst, &aft)) {
                             g_dst_tile = dst;
-                            g_dst_after = aft;
+                            g_dst_after = adjust_adjacent_after_locked(&g_src_tile, &dst, aft);
                             g_dst_valid = true;
                         } else {
                             g_dst_valid = false;
                         }
-                        ULONGLONG now = GetTickCount64();
-                        if (now - g_last_redraw_ms >= 12ULL) {
-                            g_last_redraw_ms = now;
-                            do_redraw = true;
+                        if (InterlockedCompareExchange(&g_keep_frames_ok, 0, 0) == 0) {
+                            double now_ms = qpc_now_ms();
+                            if (now_ms - g_last_redraw_qpc >= 8.0) {
+                                g_last_redraw_qpc = now_ms;
+                                do_redraw = true;
+                            }
                         }
                     }
                 }
@@ -942,6 +990,7 @@ static void draw_drag_overlay(uintptr_t renderer) {
     TileRect src_r, dst_r;
     float cap_r[4] = {0};
     LONG cur_x = 0, cur_y = 0;
+    float grab_rx = 0.5f, grab_ry = 0.5f;
 
     AcquireSRWLockShared(&g_lock);
     active = g_dragging;
@@ -951,6 +1000,8 @@ static void draw_drag_overlay(uintptr_t renderer) {
     dst_after = g_dst_after;
     src_r = g_src_tile;
     dst_r = g_dst_tile;
+    grab_rx = g_grab_rx;
+    grab_ry = g_grab_ry;
     memcpy(cap_r, g_cap_src_phys, sizeof(cap_r));
     cur_x = g_cur_x;
     cur_y = g_cur_y;
@@ -965,6 +1016,26 @@ static void draw_drag_overlay(uintptr_t renderer) {
     LONG win_w = rc.right - rc.left;
     LONG win_h = rc.bottom - rc.top;
     if (win_w <= 0 || win_h <= 0) return;
+
+    float dpi = get_dpi_scale(hwnd);
+    POINT pt;
+    if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+        cur_x = pt.x;
+        cur_y = pt.y;
+        AcquireSRWLockShared(&g_lock);
+        if (g_dragging) {
+            TileRect fresh_dst;
+            int fresh_aft = 0;
+            if (hit_test_tile_locked((float)cur_x / dpi, (float)cur_y / dpi, true, &fresh_dst, &fresh_aft)) {
+                dst_r = fresh_dst;
+                dst_after = adjust_adjacent_after_locked(&src_r, &fresh_dst, fresh_aft);
+                has_dst = true;
+            } else {
+                has_dst = false;
+            }
+        }
+        ReleaseSRWLockShared(&g_lock);
+    }
 
     ID3D11DeviceContext* ctx = *(ID3D11DeviceContext**)(renderer + (uintptr_t)g_scan.renderer_ctx_off);
     ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)(renderer + (uintptr_t)g_scan.renderer_rtv_off);
@@ -1000,7 +1071,6 @@ static void draw_drag_overlay(uintptr_t renderer) {
 
     float scale_x = (float)bdesc.Width / (float)win_w;
     float scale_y = (float)bdesc.Height / (float)win_h;
-    float dpi = get_dpi_scale(hwnd);
     float sx_log = dpi * scale_x;
     float sy_log = dpi * scale_y;
 
@@ -1057,8 +1127,8 @@ static void draw_drag_overlay(uintptr_t renderer) {
     float cur_px_x = (float)cur_x * scale_x;
     float cur_px_y = (float)cur_y * scale_y;
     if (has_prev && pw > 4.0f && ph > 4.0f) {
-        cb_data.prevRect[0] = cur_px_x - pw * 0.5f;
-        cb_data.prevRect[1] = cur_px_y - ph * 0.5f;
+        cb_data.prevRect[0] = cur_px_x - pw * grab_rx;
+        cb_data.prevRect[1] = cur_px_y - ph * grab_ry;
         cb_data.prevRect[2] = pw;
         cb_data.prevRect[3] = ph;
     }
@@ -1228,7 +1298,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     HMODULE h_exe = GetModuleHandleW(NULL);
     SbModule mod;
     if (!h_exe || !sb_mod_from_hmodule(h_exe, &mod)) {
-        sb_log(0, "drag-favorite-gifs v2.0.0: PE parse failed");
+        sb_log(0, "drag-favorite-gifs v2.0.1: PE parse failed");
         return -2;
     }
 
@@ -1243,7 +1313,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     } else {
         SbLocators loc;
         if (!sb_loc_load_api(&g_api, &loc)) {
-            sb_log(0, "drag-favorite-gifs v2.0.0: locators.json load failed");
+            sb_log(0, "drag-favorite-gifs v2.0.1: locators.json load failed");
             return -2;
         }
         DWORD t0 = GetTickCount();
@@ -1264,7 +1334,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     ReleaseSRWLockExclusive(&g_lock);
 
     if (!ok) {
-        sb_log(0, "drag-favorite-gifs v2.0.0: dynamic scan failed");
+        sb_log(0, "drag-favorite-gifs v2.0.1: dynamic scan failed");
         return -3;
     }
 
@@ -1295,7 +1365,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
 
     InterlockedExchange(&g_live, 1);
     char msg[160];
-    snprintf(msg, sizeof(msg), "drag-favorite-gifs v2.0.0: ready (c=%s rgt=0x%08X dp=0x%08X rtv=0x%X)",
+    snprintf(msg, sizeof(msg), "drag-favorite-gifs v2.0.1: ready (c=%s rgt=0x%08X dp=0x%08X rtv=0x%X)",
              tag, g_scan.render_gif_tile, g_scan.div_paint, g_scan.renderer_rtv_off);
     sb_log(2, msg);
     return 0;
@@ -1393,7 +1463,7 @@ __declspec(dllexport) void dfg_status(const uint8_t* arg, size_t len, SunbirdRep
 
     char out[512];
     snprintf(out, sizeof(out),
-             "v2.0.0 c=%s hooks=%d%d d3d=%d sub=%d en=%d thr=%dpx | favs=%u tiles=%u gen=%u%s | rc=%lld rp=%lld pc=%lld ph=%lld | md=%lld last=%.0f,%.0f dpi=%.2f arm=%lld drag=%d moves=%lld",
+             "v2.0.1 c=%s hooks=%d%d d3d=%d sub=%d en=%d thr=%dpx | favs=%u tiles=%u gen=%u%s | rc=%lld rp=%lld pc=%lld ph=%lld | md=%lld last=%.0f,%.0f dpi=%.2f arm=%lld drag=%d moves=%lld",
              tag,
              g_orig_render_gif_tile != NULL,
              g_orig_div_paint != NULL,

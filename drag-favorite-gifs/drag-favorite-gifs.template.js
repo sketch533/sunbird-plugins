@@ -1,5 +1,5 @@
 // @description Drag and drop favorite GIFs directly in the GIF picker to reorder them
-// @version 2.0.0
+// @version 2.0.1
 // @author Shamil
 // @platform windows-x86_64
 // @permissions gateway discord native
@@ -338,6 +338,7 @@ async function applyMove(srcUrl, dstUrl, insertAfter) {
   let targetIdx = dstIdxOrig;
   if (srcIdx < dstIdxOrig) targetIdx -= 1;
   if (insertAfter) targetIdx += 1;
+  if (targetIdx === srcIdx && srcIdx !== dstIdxOrig) targetIdx = dstIdxOrig;
   if (targetIdx < 0) targetIdx = 0;
   if (targetIdx > ordered.length) targetIdx = ordered.length;
   ordered.splice(targetIdx, 0, moved);

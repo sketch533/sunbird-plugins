@@ -3,7 +3,7 @@
 
 #include "sb_scan.h"
 
-#define MI_SCAN_VER 2u
+#define MI_SCAN_VER 3u
 
 typedef struct MiScanResult {
     uint32_t ver;
@@ -29,6 +29,7 @@ typedef struct MiScanResult {
     uint32_t ley_ch_end;
     uint32_t ley_row_style;
     uint32_t ley_unread_pill;
+    uint32_t ley_ch_icon;
     uint32_t ley_up_alt_beg;
     uint32_t ley_up_alt_end;
     uint32_t ley_el_new;
@@ -575,6 +576,27 @@ static inline bool mi_scan_resolve(const SbModule* mod, const SbLocators* loc,
             }
             lup_pos = h + 6u;
         }
+
+        /* Find ley_ch_icon: callee in ley_ch_func calling ley_el_new with has_opacity==1 branch */
+        if (out->ley_el_new) {
+            SbCall* icalls = (SbCall*)malloc(sizeof(SbCall) * 256u);
+            if (icalls) {
+                size_t nic = sb_list_calls(mod, out->ley_ch_beg, out->ley_ch_end, icalls, 256u, true);
+                static const uint8_t pat_lci[] = { 0x83, 0xFF, 0x01, 0x75, 0x13 };
+                for (size_t i = 0; i < nic; i++) {
+                    uint32_t cb = 0, ce = 0;
+                    if (!sb_find_func(mod, icalls[i].target_rva, &cb, &ce) || cb != icalls[i].target_rva) continue;
+                    uint32_t csz = ce - cb;
+                    if (csz < 0x180u || csz > 0x600u) continue;
+                    if (!sb_fn_calls(mod, cb, ce, out->ley_el_new)) continue;
+                    if (sb_find_pattern(mod, cb, ce, pat_lci, NULL, sizeof(pat_lci), NULL)) {
+                        out->ley_ch_icon = cb;
+                        break;
+                    }
+                }
+                free(icalls);
+            }
+        }
     }
 
     /* --- D. Pass 2 CALL xrefs for vu_inner, unread_pill, ley_unread_pill, ley_ch_func, aud_inner, col_inner --- */
@@ -763,7 +785,7 @@ static inline int mi_scan_to_json(const MiScanResult* s, char* buf, size_t cap) 
         "\"li\":%u,\"eb\":%u,\"lih\":%u,"
         "\"up\":%u,\"uph_b\":%u,\"uph_e\":%u,"
         "\"lch\":%u,\"lch_b\":%u,\"lch_e\":%u,"
-        "\"lrs\":%u,\"lup\":%u,\"lua_b\":%u,\"lua_e\":%u,"
+        "\"lrs\":%u,\"lup\":%u,\"lci\":%u,\"lua_b\":%u,\"lua_e\":%u,"
         "\"lnew\":%u,\"lsm\":%u,\"lchd\":%u,\"lmm\":%u,\"lsh\":%u,"
         "\"lvr\":%u,\"lvc\":%u,\"lvh\":%u,\"lva\":%u,\"lvis\":%u,"
         "\"o_sp\":%u,\"o_dd\":%u,\"o_li\":%u,\"o_vu\":%u,\"o_dmi\":%u,\"o_dms\":%u,"
@@ -775,7 +797,7 @@ static inline int mi_scan_to_json(const MiScanResult* s, char* buf, size_t cap) 
         s->li_render, s->el_bg, s->li_is_hovered,
         s->unread_pill, s->up_helper_beg, s->up_helper_end,
         s->ley_ch_func, s->ley_ch_beg, s->ley_ch_end,
-        s->ley_row_style, s->ley_unread_pill, s->ley_up_alt_beg, s->ley_up_alt_end,
+        s->ley_row_style, s->ley_unread_pill, s->ley_ch_icon, s->ley_up_alt_beg, s->ley_up_alt_end,
         s->ley_el_new, s->ley_el_style_mut, s->ley_el_child, s->ley_el_make_mut, s->ley_el_set_hover,
         s->ley_vu_row, s->ley_vu_collapsed, s->ley_vu_hangout, s->ley_vu_audience, s->ley_vis_row,
         s->svg_path_off, s->drawable_div_off, s->listitem_id_off, s->vu_ch_id_off, s->dm_ch_id_off, s->dm_selected_off,
@@ -826,6 +848,7 @@ static inline bool mi_scan_from_json(const char* js, size_t len, const SbModule*
     ok &= mi_scan_get_rva_opt(js, len, "lch_e", im, &r.ley_ch_end);
     ok &= mi_scan_get_rva_opt(js, len, "lrs", im, &r.ley_row_style);
     ok &= mi_scan_get_rva_opt(js, len, "lup", im, &r.ley_unread_pill);
+    mi_scan_get_rva_opt(js, len, "lci", im, &r.ley_ch_icon);
     ok &= mi_scan_get_rva_opt(js, len, "lua_b", im, &r.ley_up_alt_beg);
     ok &= mi_scan_get_rva_opt(js, len, "lua_e", im, &r.ley_up_alt_end);
     ok &= mi_scan_get_rva_opt(js, len, "lnew", im, &r.ley_el_new);

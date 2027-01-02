@@ -1,5 +1,5 @@
 // @description Modern Indicators (port of LuckFire's theme): crisp 2px left accent bars, tinted SVG icons, native hover, and voice blocks
-// @version 3.0.2
+// @version 3.0.3
 // @author Shamil
 // @platform windows-x86_64
 // @permissions gateway discord native
